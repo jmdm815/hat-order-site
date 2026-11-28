@@ -139,8 +139,8 @@ body {
 /* ---- DTF gang sheet builder (/gang-sheet) ---- */
 .gs-input { margin-top: 0.25rem; display: block; width: 100%; border-radius: 0.6rem; border: 1px solid rgb(23 32 56 / 0.18); background: #fff; padding: 0.45rem 0.6rem; font-size: 0.9rem; color: #172038; }
 .gs-input:focus { outline: 2px solid #2d6cdf; outline-offset: 0; border-color: transparent; }
-.gs-btn-primary { border-radius: 0.7rem; background: #1c2338; color: #fff; font-weight: 700; padding: 0.5rem 0.9rem; font-size: 0.9rem; }
-.gs-btn-primary:hover:not(:disabled) { background: #2d4180; }
+.gs-btn-primary { border-radius: 0.7rem; background: #d42a32; color: #fff; font-weight: 700; padding: 0.5rem 0.9rem; font-size: 0.9rem; }
+.gs-btn-primary:hover:not(:disabled) { background: #b3212a; }
 .gs-btn { border-radius: 0.6rem; border: 1px solid rgb(23 32 56 / 0.18); background: #fff; font-weight: 600; padding: 0.4rem 0.75rem; font-size: 0.85rem; }
 .gs-btn:hover:not(:disabled) { background: #f3f5f9; }
 .gs-btn:disabled { opacity: 0.45; cursor: not-allowed; }

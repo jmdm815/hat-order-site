@@ -11,6 +11,11 @@
 
 export const SHEET_WIDTH_IN = 24;
 export const DPI = 300;
+/** Print quality: 300 PPI recommended, never below 200 PPI. */
+export const RECOMMENDED_PPI = 300;
+export const MIN_PPI = 200;
+export type PpiLevel = "great" | "ok" | "low";
+export const ppiLevel = (ppi: number): PpiLevel => (ppi >= RECOMMENDED_PPI - 0.5 ? "great" : ppi >= MIN_PPI ? "ok" : "low");
 export const MAX_LENGTH_IN = 192;
 export const DEFAULT_GAP_IN = 0.25;
 export const SHOPIFY_STORE = "https://buyjmmedia.com";
@@ -60,6 +65,7 @@ export type GangSheetRecord = {
   id: string;
   number: string; // GS-XXXXXX, shown to the customer and in the Shopify cart
   mode: "build" | "upload";
+  source?: "shopify" | "jm"; // jm = business website, paid through Square
   lengthIn: number;
   variantId: number | null;
   price: number;
@@ -74,6 +80,7 @@ export type GangSheetRecord = {
   error?: string;
   createdAt: string;
   renderedAt?: string;
+  checkout?: { ref: string; fulfillment: "ship" | "pickup"; totalCents: number; at: string };
 };
 
 // ---------------------------------------------------------------- geometry
@@ -166,8 +173,9 @@ export function checkSheet(items: SheetItem[], assets: SheetAsset[], lengthIn: n
       if (itemsOverlap(it, items[j])) { issues.push({ level: "error", itemId: it.id, message: `“${a.name}” overlaps another design.` }); break; }
     }
     const dpi = effectiveDpi(a, it);
-    if (dpi < 150) issues.push({ level: "error", itemId: it.id, message: `“${a.name}” is low resolution at this size (${Math.round(dpi)} dpi). It will print blurry — make it smaller or upload a bigger file.` });
-    else if (dpi < 250) issues.push({ level: "warn", itemId: it.id, message: `“${a.name}” is ${Math.round(dpi)} dpi at this size. 300 dpi prints sharpest.` });
+    const lvl = ppiLevel(dpi);
+    if (lvl === "low") issues.push({ level: "error", itemId: it.id, message: `“${a.name}” is only ${Math.round(dpi)} PPI at this size, under the ${MIN_PPI} PPI minimum, so it will print blurry. Make it smaller or upload a bigger file.` });
+    else if (lvl === "ok") issues.push({ level: "warn", itemId: it.id, message: `“${a.name}” is ${Math.round(dpi)} PPI at this size. It will print, but ${RECOMMENDED_PPI} PPI is sharpest.` });
   });
   const seen = new Set<string>();
   for (const it of items) {

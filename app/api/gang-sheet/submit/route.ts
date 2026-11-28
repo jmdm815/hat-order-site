@@ -10,6 +10,7 @@ export const maxDuration = 300;
 
 type Body = {
   mode: "build" | "upload";
+  source?: "jm" | "shopify";
   lengthIn: number;
   quantity?: number;
   assets?: SheetAsset[];
@@ -24,7 +25,8 @@ export async function POST(req: NextRequest) {
   const b = (await req.json().catch(() => null)) as Body | null;
   if (!b || (b.mode !== "build" && b.mode !== "upload")) return NextResponse.json({ error: "Bad request" }, { status: 400 });
 
-  const sizesRes = await fetch(new URL("/api/gang-sheet/sizes", req.url), { cache: "no-store" });
+  const source = b.source === "jm" ? "jm" : "shopify";
+  const sizesRes = await fetch(new URL(`/api/gang-sheet/sizes${source === "jm" ? "?source=jm" : ""}`, req.url), { cache: "no-store" });
   const { sizes } = (await sizesRes.json()) as { sizes: SheetSize[] };
   const size = sizes.find((s) => s.lengthIn === Number(b.lengthIn));
   if (!size || size.lengthIn > MAX_LENGTH_IN) return NextResponse.json({ error: "Pick one of the sheet sizes." }, { status: 400 });
@@ -37,6 +39,7 @@ export async function POST(req: NextRequest) {
     id: crypto.randomUUID(),
     number: sheetNumber(),
     mode: b.mode,
+    source,
     lengthIn: size.lengthIn,
     variantId: size.variantId,
     price: size.price,
@@ -65,7 +68,7 @@ export async function POST(req: NextRequest) {
       const fit = sizeFor(sizes, usedLength(items));
       return NextResponse.json({ error: fit ? `Your designs need a 24 × ${fit.lengthIn} in sheet.` : "Your designs don't fit on a 192\" sheet." }, { status: 400 });
     }
-    const errors = checkSheet(items, assets, size.lengthIn).filter((i) => i.level === "error" && !i.message.includes("low resolution"));
+    const errors = checkSheet(items, assets, size.lengthIn).filter((i) => i.level === "error");
     if (errors.length) return NextResponse.json({ error: errors[0].message }, { status: 400 });
     rec.assets = assets;
     rec.items = items;

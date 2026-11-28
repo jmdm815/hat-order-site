@@ -7,7 +7,7 @@ import Footer from "@/components/Footer";
 
 const CATALOG_A = "https://www.companycasuals.com/jmdm/start.jsp";
 const CATALOG_B = "https://www.sportswearcollection.com/categories?site=FCWQLFFVDR";
-const DTF_PAGE = "https://buyjmmedia.com/pages/dtf-transfers";
+const DTF_PAGE = "/dtf-transfers";
 const MAP = "https://goo.gl/maps/paNgFRVNH3AJy69r8";
 
 function Check() {

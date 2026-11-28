@@ -20,7 +20,9 @@
       "price": 30.0,
       "active": true,
       "color": "Hot Pink",
-      "images": ["/img/shop/mom-life-tumbler.webp"],
+      "images": [
+        "/img/shop/mom-life-tumbler.webp"
+      ],
       "imageAlt": "Hot pink stainless tumbler printed in white with a bow, the words Mom Life, and a checklist: coffee, chaos, cuddles, carpool, love.",
       "summary": "Hot pink insulated tumbler printed with our Mom Life design: coffee, chaos, cuddles, carpool, love.",
       "details": [
@@ -36,7 +38,9 @@
       "price": 30.0,
       "active": true,
       "color": "Olive Green",
-      "images": ["/img/shop/express-electric-tumbler.webp"],
+      "images": [
+        "/img/shop/express-electric-tumbler.webp"
+      ],
       "imageAlt": "Olive green stainless tumbler printed in white with the Express Electric logo, a rounded box with a plug cord.",
       "summary": "Olive green insulated tumbler printed with the Express Electric logo.",
       "details": [
@@ -46,5 +50,60 @@
         "Hand wash recommended"
       ]
     }
-  ]
+  ],
+  "dtf": {
+    "_readme": "DTF gang sheets. Same sizes and prices as the buyjmmedia.com DTF Transfers listing. Always 24 in wide. Shipping is one flat charge per order (sheets ship rolled together).",
+    "label": "DTF Gang Sheet",
+    "widthIn": 24,
+    "sizes": [
+      {
+        "lengthIn": 24,
+        "price": 12
+      },
+      {
+        "lengthIn": 36,
+        "price": 18
+      },
+      {
+        "lengthIn": 48,
+        "price": 24
+      },
+      {
+        "lengthIn": 60,
+        "price": 30
+      },
+      {
+        "lengthIn": 72,
+        "price": 35
+      },
+      {
+        "lengthIn": 84,
+        "price": 40
+      },
+      {
+        "lengthIn": 96,
+        "price": 45
+      },
+      {
+        "lengthIn": 108,
+        "price": 50
+      },
+      {
+        "lengthIn": 120,
+        "price": 55
+      },
+      {
+        "lengthIn": 156,
+        "price": 71.5
+      },
+      {
+        "lengthIn": 192,
+        "price": 110
+      }
+    ],
+    "shippingPerOrder": 9.95,
+    "maxCopies": 50,
+    "recommendedPpi": 300,
+    "minimumPpi": 200
+  }
 }

@@ -5,9 +5,10 @@ import { CartButton } from "./shop/Cart";
 
 const LINKS = [
   ["/#services", "Services"],
-  ["/#who", "Who we work with"],
+  ["/#who", "Who we serve"],
   ["/#process", "How it works"],
   ["/shop", "Products"],
+  ["/dtf-transfers", "DTF Transfers"],
   ["/#visit", "Visit"],
 ] as const;
 

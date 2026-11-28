@@ -3,9 +3,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { upload } from "@vercel/blob/client";
 import {
-  DEFAULT_GAP_IN, DPI, MAX_LENGTH_IN, SHEET_WIDTH_IN, SHOPIFY_STORE,
-  checkSheet, effectiveDpi, packItems, rotatedBox, round3, sizeFor, usedLength,
-  type Rotation, type SheetAsset, type SheetItem, type SheetSize,
+  DEFAULT_GAP_IN, DPI, MAX_LENGTH_IN, MIN_PPI, RECOMMENDED_PPI, SHEET_WIDTH_IN, SHOPIFY_STORE,
+  checkSheet, effectiveDpi, packItems, ppiLevel, rotatedBox, round3, sizeFor, usedLength,
+  type PpiLevel, type Rotation, type SheetAsset, type SheetItem, type SheetSize,
 } from "@/lib/gang-sheet";
 
 // ---------------------------------------------------------------------------
@@ -14,6 +14,106 @@ import {
 //          sheet, quality checks, then add the matching Shopify size to cart.
 //   Upload: send an already print-ready sheet; we read its size/dpi.
 // ---------------------------------------------------------------------------
+
+// Embedded mode: the business website (standalone/jm-site) opens this page in
+// a full-screen frame (?embed=jm). Checkout then goes through Square with the
+// website's prices, and the frame asks its parent page to open checkout or
+// close the designer.
+export type BuilderConfig = {
+  embed: boolean;
+  site: string; // the website that opened the designer
+  shippingPerOrder: number;
+  taxRatePercent: number;
+  pickupNote: string;
+};
+
+// ------------------------------------------------------------ backgrounds
+type Bg = { id: string; label: string; css?: string };
+const BACKGROUNDS: Bg[] = [
+  { id: "checker", label: "Transparent" },
+  { id: "white", label: "White", css: "#ffffff" },
+  { id: "black", label: "Black", css: "#000000" },
+  { id: "navy", label: "Navy", css: "#1d2b4f" },
+  { id: "red", label: "Red", css: "#c8202b" },
+  { id: "heather", label: "Gray", css: "#9aa1ad" },
+];
+const isDark = (hex: string) => {
+  const m = hex.replace("#", "").match(/.{2}/g);
+  if (!m) return false;
+  const [r, g, b] = m.map((h) => parseInt(h, 16));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b < 128;
+};
+function bgStyle(bg: string): React.CSSProperties | undefined {
+  return bg === "checker" ? undefined : { backgroundColor: bg, backgroundImage: "none" };
+}
+
+function BackgroundPicker({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const custom = !BACKGROUNDS.some((b) => (b.css ?? "checker") === value);
+  return (
+    <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Preview background">
+      <span className="mr-1 text-xs font-semibold text-admin-ink/70">Background</span>
+      {BACKGROUNDS.map((b) => {
+        const v = b.css ?? "checker";
+        return (
+          <button
+            key={b.id}
+            type="button"
+            onClick={() => onChange(v)}
+            title={b.label}
+            aria-label={`${b.label} background`}
+            aria-pressed={value === v}
+            className={`h-7 w-7 rounded-full border ${value === v ? "ring-2 ring-[#d42a32] ring-offset-1" : "border-admin-ink/25"} ${b.css ? "" : "gs-checker"}`}
+            style={b.css ? { background: b.css } : undefined}
+          />
+        );
+      })}
+      <label className={`relative h-7 w-7 cursor-pointer overflow-hidden rounded-full border ${custom ? "ring-2 ring-[#d42a32] ring-offset-1" : "border-admin-ink/25"}`} title="Pick any color" style={{ background: custom ? value : "conic-gradient(red, yellow, lime, cyan, blue, magenta, red)" }}>
+        <input type="color" value={custom ? value : "#2e7d32"} onChange={(e) => onChange(e.target.value)} className="absolute inset-0 h-full w-full cursor-pointer opacity-0" aria-label="Custom background color" />
+      </label>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------ print quality
+const LEVEL_STYLE: Record<PpiLevel, string> = {
+  great: "bg-emerald-50 text-emerald-800 border-emerald-200",
+  ok: "bg-amber-50 text-amber-900 border-amber-200",
+  low: "bg-red-50 text-red-800 border-red-200",
+};
+const LEVEL_WORD: Record<PpiLevel, string> = { great: "Great", ok: "Good", low: "Too low" };
+
+function PpiBadge({ ppi, compact = false }: { ppi: number; compact?: boolean }) {
+  if (!Number.isFinite(ppi)) return <span className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[11px] font-semibold ${LEVEL_STYLE.great}`}>Vector · sharp at any size</span>;
+  const lvl = ppiLevel(ppi);
+  return (
+    <span className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-semibold tabular-nums ${LEVEL_STYLE[lvl]}`}>
+      {Math.round(ppi)} PPI{compact ? "" : ` · ${LEVEL_WORD[lvl]}`}
+    </span>
+  );
+}
+
+function PpiMeter({ ppi }: { ppi: number }) {
+  if (!Number.isFinite(ppi)) return <PpiBadge ppi={ppi} />;
+  const lvl = ppiLevel(ppi);
+  const pct = Math.min(100, (ppi / 400) * 100);
+  return (
+    <div>
+      <div className="flex items-baseline justify-between text-sm">
+        <span className="font-semibold">Print quality</span>
+        <span className="tabular-nums font-bold">{Math.round(ppi)} PPI · {LEVEL_WORD[lvl]}</span>
+      </div>
+      <div className="relative mt-1.5 h-2.5 rounded-full bg-admin-ink/10">
+        <div className={`h-full rounded-full ${lvl === "great" ? "bg-emerald-500" : lvl === "ok" ? "bg-amber-500" : "bg-red-500"}`} style={{ width: `${pct}%` }} />
+        <span className="absolute top-[-3px] h-4 w-px bg-admin-ink/50" style={{ left: `${(MIN_PPI / 400) * 100}%` }} />
+        <span className="absolute top-[-3px] h-4 w-px bg-admin-ink/50" style={{ left: `${(RECOMMENDED_PPI / 400) * 100}%` }} />
+      </div>
+      <div className="relative mt-1 h-4 text-[10px] text-admin-ink/60">
+        <span className="absolute -translate-x-1/2" style={{ left: `${(MIN_PPI / 400) * 100}%` }}>{MIN_PPI} min</span>
+        <span className="absolute -translate-x-1/2" style={{ left: `${(RECOMMENDED_PPI / 400) * 100}%` }}>{RECOMMENDED_PPI} best</span>
+      </div>
+    </div>
+  );
+}
 
 type LocalAsset = SheetAsset & {
   previewUrl: string; // object URL for on-screen preview
@@ -101,28 +201,45 @@ function addToShopifyCart(variantId: number, quantity: number, props: Record<str
 }
 
 // ===========================================================================
-export default function GangSheetBuilder() {
-  const [mode, setMode] = useState<"build" | "upload">("build");
+export default function GangSheetBuilder({ embed = false, initialMode = "build", site = "" }: { embed?: boolean; initialMode?: "build" | "upload"; site?: string }) {
+  const [mode, setMode] = useState<"build" | "upload">(initialMode);
   const [sizes, setSizes] = useState<SheetSize[]>([]);
   const [sizesLive, setSizesLive] = useState(true);
+  const [config, setConfig] = useState<BuilderConfig>({ embed, site, shippingPerOrder: 0, taxRatePercent: 0, pickupNote: "" });
   useEffect(() => {
-    fetch("/api/gang-sheet/sizes").then((r) => r.json()).then((d) => { setSizes(d.sizes); setSizesLive(d.live); }).catch(() => {});
-  }, []);
+    fetch(`/api/gang-sheet/sizes${embed ? "?source=jm" : ""}`)
+      .then((r) => r.json())
+      .then((d) => {
+        setSizes(d.sizes);
+        setSizesLive(d.live);
+        if (embed) setConfig((c) => ({ ...c, shippingPerOrder: d.shippingPerOrder ?? 0, taxRatePercent: d.taxRatePercent ?? 0, pickupNote: d.pickupNote ?? "" }));
+      })
+      .catch(() => {});
+  }, [embed]);
+  const close = () => window.parent.postMessage({ type: "jm-gs-close" }, site || "*");
+  const home = embed ? site || "/" : SHOPIFY_STORE;
 
   return (
-    <div className="min-h-screen bg-[#eef1f6] text-admin-ink">
-      <header className="bg-[#1c2338] text-white">
-        <div className="mx-auto max-w-[1400px] px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3">
+    <div className="min-h-screen bg-[#eceef2] text-admin-ink">
+      <header className="bg-[#1d2b4f] text-white">
+        <div className="mx-auto max-w-[1400px] px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <a href={SHOPIFY_STORE} className="text-xs uppercase tracking-[0.18em] text-white/60 hover:text-white">JM Digital Media</a>
-            <h1 className="text-xl sm:text-2xl font-extrabold leading-tight">DTF Gang Sheet Builder</h1>
+            <a href={home} target={embed ? "_top" : undefined} className="text-xs font-semibold tracking-wide text-white/65 hover:text-white">JM Digital Media</a>
+            <h1 className="text-xl sm:text-2xl font-extrabold leading-tight">DTF Gang Sheet Designer</h1>
           </div>
-          <div className="flex rounded-xl bg-white/10 p-1 text-sm font-semibold">
-            {(["build", "upload"] as const).map((m) => (
-              <button key={m} onClick={() => setMode(m)} className={`px-3 sm:px-4 py-2 rounded-lg transition ${mode === m ? "bg-white text-[#1c2338]" : "text-white/80 hover:text-white"}`}>
-                {m === "build" ? "Build a sheet" : "Upload a finished sheet"}
+          <div className="flex items-center gap-2">
+            <div className="flex rounded-xl bg-white/10 p-1 text-sm font-semibold">
+              {(["build", "upload"] as const).map((m) => (
+                <button key={m} onClick={() => setMode(m)} className={`px-3 sm:px-4 py-2 rounded-lg transition ${mode === m ? "bg-white text-[#1d2b4f]" : "text-white/80 hover:text-white"}`}>
+                  {m === "build" ? "Build a sheet" : "Upload a finished sheet"}
+                </button>
+              ))}
+            </div>
+            {embed && (
+              <button onClick={close} className="grid h-10 w-10 place-items-center rounded-lg text-white/80 hover:bg-white/10 hover:text-white" aria-label="Close designer">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
               </button>
-            ))}
+            )}
           </div>
         </div>
       </header>
@@ -134,9 +251,9 @@ export default function GangSheetBuilder() {
       {sizes.length === 0 ? (
         <p className="p-10 text-center text-admin-ink/60">Loading sheet sizes…</p>
       ) : mode === "build" ? (
-        <BuildMode sizes={sizes} />
+        <BuildMode sizes={sizes} config={config} />
       ) : (
-        <UploadMode sizes={sizes} />
+        <UploadMode sizes={sizes} config={config} />
       )}
     </div>
   );
@@ -144,7 +261,8 @@ export default function GangSheetBuilder() {
 
 // ===========================================================================
 // Build mode
-function BuildMode({ sizes }: { sizes: SheetSize[] }) {
+function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfig }) {
+  const [bg, setBg] = useState("checker");
   const [assets, setAssets] = useState<LocalAsset[]>([]);
   const [items, setItems] = useState<SheetItem[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
@@ -286,7 +404,7 @@ function BuildMode({ sizes }: { sizes: SheetSize[] }) {
                       <div className="min-w-0 flex-1 text-sm">
                         <p className="font-semibold truncate">{a.name}</p>
                         <p className="text-xs text-admin-ink/60">
-                          {a.isVector ? "Vector: sharp at any size" : `${a.pxW}×${a.pxH}px · sharp up to ${maxSharp!.toFixed(1)}" wide`}
+                          {a.isVector ? "Vector: sharp at any size" : `${a.pxW}×${a.pxH}px · up to ${maxSharp!.toFixed(1)}" wide at ${RECOMMENDED_PPI} PPI (${(a.pxW / MIN_PPI).toFixed(1)}" max at ${MIN_PPI})`}
                         </p>
                         <div className="mt-1 flex flex-wrap gap-1 text-[11px] font-semibold">
                           {!a.hasTransparency && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-amber-800">No transparent background</span>}
@@ -306,7 +424,12 @@ function BuildMode({ sizes }: { sizes: SheetSize[] }) {
                       </label>
                       <button onClick={() => addCopies(a)} className="gs-btn-primary h-[38px]">Add</button>
                     </div>
-                    {Number(a.addW) > 0 && <p className="mt-1 text-[11px] text-admin-ink/50">{Number(a.addW)}&quot; × {round3((Number(a.addW) * a.pxH) / a.pxW)}&quot; each</p>}
+                    {Number(a.addW) > 0 && (
+                      <p className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-admin-ink/60">
+                        {Number(a.addW)}&quot; × {round3((Number(a.addW) * a.pxH) / a.pxW)}&quot; each
+                        <PpiBadge ppi={a.isVector ? Infinity : a.pxW / Number(a.addW)} />
+                      </p>
+                    )}
                   </li>
                 );
               })}
@@ -345,9 +468,8 @@ function BuildMode({ sizes }: { sizes: SheetSize[] }) {
                 <input key={`h-${sel.id}-${sel.h}`} defaultValue={sel.h} inputMode="decimal" className="gs-input" onBlur={(e) => resizeSel((Number(e.target.value) * sel.w) / sel.h)} onKeyDown={(e) => e.key === "Enter" && resizeSel((Number((e.target as HTMLInputElement).value) * sel.w) / sel.h)} />
               </label>
             </div>
-            <p className="mt-1 text-xs text-admin-ink/60">
-              Position {fmtIn(sel.x)} from left, {fmtIn(sel.y)} from top · {selAsset.isVector ? "vector" : `${Math.round(effectiveDpi(selAsset, sel))} dpi`}
-            </p>
+            <p className="mt-1 text-xs text-admin-ink/60">Position {fmtIn(sel.x)} from left, {fmtIn(sel.y)} from top</p>
+            <div className="mt-3"><PpiMeter ppi={effectiveDpi(selAsset, sel)} /></div>
             <div className="mt-3 flex flex-wrap gap-2">
               <button onClick={rotateSel} className="gs-btn">Rotate 90°</button>
               <button onClick={duplicateSel} className="gs-btn">Duplicate</button>
@@ -358,6 +480,7 @@ function BuildMode({ sizes }: { sizes: SheetSize[] }) {
         )}
 
         <Checkout
+          config={config}
           size={size}
           issues={issues}
           disabled={!items.length || blocking.length > 0 || uploading || failedUpload || used > MAX_LENGTH_IN}
@@ -369,7 +492,7 @@ function BuildMode({ sizes }: { sizes: SheetSize[] }) {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
-                mode: "build", lengthIn: size.lengthIn, quantity, customer, items,
+                mode: "build", source: config.embed ? "jm" : "shopify", lengthIn: size.lengthIn, quantity, customer, items,
                 assets: assets.filter((a) => used.has(a.id)).map(({ id, name, url, contentType, pxW, pxH, isVector, hasTransparency }) => ({ id, name, url, contentType, pxW, pxH, isVector, hasTransparency })),
               }),
             });
@@ -382,6 +505,7 @@ function BuildMode({ sizes }: { sizes: SheetSize[] }) {
       <section className="min-w-0">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-sm">
           <p className="font-semibold">{size.label} · {money(size.price)} <span className="font-normal text-admin-ink/60">· {items.length} design{items.length === 1 ? "" : "s"}</span></p>
+          <BackgroundPicker value={bg} onChange={setBg} />
           <div className="flex items-center gap-1">
             <button className="gs-btn px-2.5" onClick={() => setZoom((z) => Math.max(0.5, z - 0.25))} aria-label="Zoom out">−</button>
             <span className="w-12 text-center tabular-nums">{Math.round(zoom * 100)}%</span>
@@ -398,7 +522,9 @@ function BuildMode({ sizes }: { sizes: SheetSize[] }) {
           onSelect={setSelected}
           onChange={update}
           issueFor={itemIssue}
+          bg={bg}
         />
+        <p className="mt-2 text-xs text-admin-ink/60">Switch the background to black or a shirt color to catch stray white edges or boxes before you print.</p>
       </section>
     </main>
   );
@@ -409,8 +535,11 @@ function SheetCanvas(props: {
   lengthIn: number; sheetLen: number; zoom: number; items: SheetItem[]; assetsById: Map<string, LocalAsset>;
   selected: string | null; onSelect: (id: string | null) => void; onChange: (id: string, p: Partial<SheetItem>) => void;
   issueFor: (id: string) => { level: "error" | "warn" } | undefined;
+  bg: string;
 }) {
-  const { lengthIn, sheetLen, zoom, items, assetsById, selected, onSelect, onChange, issueFor } = props;
+  const { lengthIn, sheetLen, zoom, items, assetsById, selected, onSelect, onChange, issueFor, bg } = props;
+  const dark = bg !== "checker" && isDark(bg);
+  const line = dark ? "255,255,255" : "23,32,56";
   const wrapRef = useRef<HTMLDivElement>(null);
   const [wrapW, setWrapW] = useState(800);
   useEffect(() => {
@@ -447,8 +576,8 @@ function SheetCanvas(props: {
   return (
     <div ref={wrapRef} className="max-h-[calc(100vh-150px)] overflow-auto rounded-xl border border-admin-ink/15 bg-white">
       <div
-        className="relative gs-checker"
-        style={{ width: SHEET_WIDTH_IN * ppi, height }}
+        className={`relative ${bg === "checker" ? "gs-checker" : ""}`}
+        style={{ width: SHEET_WIDTH_IN * ppi, height, ...bgStyle(bg) }}
         onPointerDown={() => onSelect(null)}
         onPointerMove={onPointerMove}
         onPointerUp={end}
@@ -456,11 +585,11 @@ function SheetCanvas(props: {
       >
         {/* inch grid every 1" and a bolder line every 12" */}
         <div className="pointer-events-none absolute inset-0" style={{
-          backgroundImage: `linear-gradient(to right, rgba(23,32,56,.06) 1px, transparent 1px), linear-gradient(to bottom, rgba(23,32,56,.06) 1px, transparent 1px), linear-gradient(to bottom, rgba(23,32,56,.18) 1px, transparent 1px)`,
+          backgroundImage: `linear-gradient(to right, rgba(${line},.07) 1px, transparent 1px), linear-gradient(to bottom, rgba(${line},.07) 1px, transparent 1px), linear-gradient(to bottom, rgba(${line},.2) 1px, transparent 1px)`,
           backgroundSize: `${ppi}px ${ppi}px, ${ppi}px ${ppi}px, 100% ${ppi * 12}px`,
         }} />
         {Array.from({ length: Math.floor(lengthIn / 12) }, (_, i) => (
-          <span key={i} className="pointer-events-none absolute right-1 text-[10px] font-semibold text-admin-ink/40" style={{ top: (i + 1) * 12 * ppi - 14 }}>{(i + 1) * 12}&quot;</span>
+          <span key={i} className={`pointer-events-none absolute right-1 text-[10px] font-semibold ${dark ? "text-white/50" : "text-admin-ink/40"}`} style={{ top: (i + 1) * 12 * ppi - 14 }}>{(i + 1) * 12}&quot;</span>
         ))}
         {lengthIn > sheetLen && (
           <div className="pointer-events-none absolute left-0 right-0 border-t-2 border-dashed border-red-500" style={{ top: sheetLen * ppi }}>
@@ -483,6 +612,11 @@ function SheetCanvas(props: {
             >
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src={a.previewUrl} alt={a.name} draggable={false} className="pointer-events-none absolute left-1/2 top-1/2 max-w-none" style={{ width: artW, height: artH, transform: `translate(-50%,-50%) rotate(${it.rot}deg)` }} />
+              {!a.isVector && it.w * ppi > 46 && it.h * ppi > 18 && (
+                <span className={`pointer-events-none absolute left-0.5 top-0.5 rounded px-1 text-[9px] font-bold leading-4 tabular-nums ${ppiLevel(effectiveDpi(a, it)) === "great" ? "bg-emerald-600/85 text-white" : ppiLevel(effectiveDpi(a, it)) === "ok" ? "bg-amber-500/90 text-black" : "bg-red-600/90 text-white"}`}>
+                  {Math.round(effectiveDpi(a, it))}
+                </span>
+              )}
               {isSel && (
                 <span onPointerDown={(e) => onPointerDown(e, it, "resize")} className="absolute -right-1.5 -bottom-1.5 h-3.5 w-3.5 cursor-nwse-resize rounded-sm border-2 border-white bg-[#2d6cdf]" />
               )}
@@ -490,7 +624,7 @@ function SheetCanvas(props: {
           );
         })}
         {items.length === 0 && (
-          <div className="pointer-events-none absolute inset-x-0 top-12 text-center text-admin-ink/50">
+          <div className={`pointer-events-none absolute inset-x-0 top-12 text-center ${dark ? "text-white/60" : "text-admin-ink/50"}`}>
             <p className="text-lg font-semibold">Your 24&quot;-wide sheet</p>
             <p className="text-sm">Upload designs, set a width and quantity, then press Add.</p>
           </div>
@@ -502,7 +636,8 @@ function SheetCanvas(props: {
 
 // ===========================================================================
 // Upload mode
-function UploadMode({ sizes }: { sizes: SheetSize[] }) {
+function UploadMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfig }) {
+  const [bg, setBg] = useState("checker");
   const [file, setFile] = useState<null | { asset: SheetAsset & { previewUrl: string }; dpiMeta: number | null; status: "uploading" | "ready" | "error"; progress: number; error?: string }>(null);
   const [manualLen, setManualLen] = useState<number | null>(null);
   const ref = useRef<HTMLInputElement>(null);
@@ -530,8 +665,9 @@ function UploadMode({ sizes }: { sizes: SheetSize[] }) {
   if (a) {
     if (lenIn > MAX_LENGTH_IN + 0.5) issues.push({ level: "error", message: `Your sheet is about ${lenIn.toFixed(1)}" long. The longest sheet is ${MAX_LENGTH_IN}" — split it into two files.` });
     else if (lenIn > size.lengthIn + 0.5) issues.push({ level: "error", message: `Your file is about ${lenIn.toFixed(1)}" long — pick at least the ${fit?.lengthIn}" sheet.` });
-    if (effDpi < 150) issues.push({ level: "error", message: `At 24" wide your file is only ${Math.round(effDpi)} dpi (${a.pxW}px wide). It needs to be 7200px wide for 300 dpi.` });
-    else if (effDpi < 280) issues.push({ level: "warn", message: `At 24" wide your file is ${Math.round(effDpi)} dpi. 7200px wide (300 dpi) prints sharpest.` });
+    const lvl = ppiLevel(effDpi);
+    if (lvl === "low") issues.push({ level: "error", message: `At 24" wide your file is only ${Math.round(effDpi)} PPI (${a.pxW}px wide), under the ${MIN_PPI} PPI minimum. It needs to be at least ${SHEET_WIDTH_IN * MIN_PPI}px wide, and ${SHEET_WIDTH_IN * RECOMMENDED_PPI}px (${RECOMMENDED_PPI} PPI) is best.` });
+    else if (lvl === "ok") issues.push({ level: "warn", message: `At 24" wide your file is ${Math.round(effDpi)} PPI. It will print, but ${SHEET_WIDTH_IN * RECOMMENDED_PPI}px wide (${RECOMMENDED_PPI} PPI) is sharpest.` });
     if (!a.hasTransparency) issues.push({ level: "warn", message: "No transparent background found, so the whole background will print. Save as PNG with transparency unless that's intended." });
     if (file?.dpiMeta && Math.abs(a.pxW / file.dpiMeta - SHEET_WIDTH_IN) > 0.5) issues.push({ level: "warn", message: `Your file is set to ${(a.pxW / file.dpiMeta).toFixed(1)}" wide at ${file.dpiMeta} dpi. We'll print it scaled to 24" wide.` });
   }
@@ -544,13 +680,14 @@ function UploadMode({ sizes }: { sizes: SheetSize[] }) {
           <div onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); if (e.dataTransfer.files[0]) onFile(e.dataTransfer.files[0]); }} onClick={() => ref.current?.click()}
             className="cursor-pointer rounded-xl border-2 border-dashed border-admin-ink/20 bg-admin-bg/60 px-4 py-6 text-center hover:border-admin-accent">
             <p className="font-semibold">{a ? "Replace file" : "Drop your sheet or click to upload"}</p>
-            <p className="mt-1 text-xs text-admin-ink/60">PNG, 24&quot; wide (7200px at 300 dpi), transparent background, up to {MAX_LENGTH_IN}&quot; long.</p>
+            <p className="mt-1 text-xs text-admin-ink/60">PNG, 24&quot; wide (7200px at {RECOMMENDED_PPI} PPI; {SHEET_WIDTH_IN * MIN_PPI}px minimum), transparent background, up to {MAX_LENGTH_IN}&quot; long.</p>
             <input ref={ref} type="file" accept="image/png,image/jpeg,image/tiff,image/webp" className="hidden" onChange={(e) => { if (e.target.files?.[0]) onFile(e.target.files[0]); e.target.value = ""; }} />
           </div>
           {a && (
             <div className="mt-3 text-sm space-y-1">
               <p className="font-semibold truncate">{a.name}</p>
-              <p className="text-admin-ink/70">{a.pxW}×{a.pxH}px → 24&quot; × {lenIn.toFixed(1)}&quot; at {Math.round(effDpi)} dpi</p>
+              <p className="text-admin-ink/70">{a.pxW}×{a.pxH}px → 24&quot; × {lenIn.toFixed(1)}&quot;</p>
+              <div className="pt-2"><PpiMeter ppi={effDpi} /></div>
               {file!.status === "uploading" && <p className="text-blue-700">Uploading {Math.round(file!.progress)}%</p>}
               {file!.status === "error" && <p className="text-red-700">Upload failed: {file!.error}</p>}
             </div>
@@ -565,6 +702,7 @@ function UploadMode({ sizes }: { sizes: SheetSize[] }) {
           </Card>
         )}
         <Checkout
+          config={config}
           size={size}
           issues={issues}
           disabled={!a || file!.status !== "ready" || blocking.length > 0}
@@ -572,14 +710,15 @@ function UploadMode({ sizes }: { sizes: SheetSize[] }) {
           message={null}
           submit={(quantity, customer) => {
             const { previewUrl: _p, ...uploadedSheet } = a!; void _p;
-            return fetch("/api/gang-sheet/submit", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: "upload", lengthIn: size.lengthIn, quantity, customer, uploadedSheet }) });
+            return fetch("/api/gang-sheet/submit", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: "upload", source: config.embed ? "jm" : "shopify", lengthIn: size.lengthIn, quantity, customer, uploadedSheet }) });
           }}
         />
       </section>
       <section className="min-w-0">
+        <div className="mb-2 flex justify-end"><BackgroundPicker value={bg} onChange={setBg} /></div>
         <div className="rounded-xl border border-admin-ink/15 bg-white p-3">
           {a ? (
-            <div className="gs-checker mx-auto" style={{ maxWidth: 520 }}>
+            <div className={`mx-auto ${bg === "checker" ? "gs-checker" : ""}`} style={{ maxWidth: 520, ...bgStyle(bg) }}>
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src={a.previewUrl} alt="Your sheet" className="block w-full" />
             </div>
@@ -587,6 +726,7 @@ function UploadMode({ sizes }: { sizes: SheetSize[] }) {
             <p className="py-16 text-center text-admin-ink/50">Your sheet preview shows here.</p>
           )}
         </div>
+        {a && <p className="mt-2 text-xs text-admin-ink/60">Switch the background to black or a shirt color to catch stray white edges or boxes before you print.</p>}
       </section>
     </main>
   );
@@ -594,6 +734,7 @@ function UploadMode({ sizes }: { sizes: SheetSize[] }) {
 
 // ===========================================================================
 function Checkout(props: {
+  config: BuilderConfig;
   size: SheetSize;
   issues: { level: "error" | "warn"; message: string }[];
   disabled: boolean;
@@ -601,14 +742,19 @@ function Checkout(props: {
   message: string | null;
   submit: (quantity: number, customer: { name: string; email: string; notes: string }) => Promise<Response>;
 }) {
-  const { size, issues, disabled, disabledReason, message, submit } = props;
+  const { config, size, issues, disabled, disabledReason, message, submit } = props;
   const [qty, setQty] = useState("1");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [notes, setNotes] = useState("");
+  const [fulfillment, setFulfillment] = useState<"ship" | "pickup">("ship");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const q = Math.max(1, Math.min(50, Math.floor(Number(qty) || 1)));
+  const sub = size.price * q;
+  const ship = config.embed && fulfillment === "ship" ? config.shippingPerOrder : 0;
+  const tax = config.embed ? Math.round(sub * config.taxRatePercent) / 100 : 0;
+  const total = sub + ship + tax;
 
   async function go() {
     setBusy(true); setError(null);
@@ -616,6 +762,18 @@ function Checkout(props: {
       const res = await submit(q, { name, email, notes });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Something went wrong.");
+      if (config.embed) {
+        const co = await fetch(`/api/gang-sheet/${data.id}/checkout`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ fulfillment, site: config.site }),
+        });
+        const cd = await co.json().catch(() => ({}));
+        if (!co.ok || !cd.url) throw new Error(cd.error || "Checkout isn't available right now.");
+        if (window.parent !== window) window.parent.postMessage({ type: "jm-gs-checkout", url: cd.url }, config.site || "*");
+        else window.location.href = cd.url;
+        return;
+      }
       if (!data.variantId) throw new Error("We couldn't connect to the store to add this to your cart. Please try again in a minute.");
       const link = `${window.location.origin}/gang-sheet/${data.id}`;
       addToShopifyCart(data.variantId, q, { "Gang sheet": data.number, "Size": `24 x ${data.lengthIn} in`, "Print file": link, "_gang_sheet_id": data.id });
@@ -626,7 +784,7 @@ function Checkout(props: {
   }
 
   return (
-    <Card title="3. Add to cart">
+    <Card title={config.embed ? "3. Check out" : "3. Add to cart"}>
       {issues.length > 0 && (
         <ul className="mb-3 space-y-1.5 text-sm">
           {issues.slice(0, 6).map((i, k) => (
@@ -641,21 +799,46 @@ function Checkout(props: {
         <label className="text-xs text-admin-ink/70">Email<input className="gs-input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" /></label>
       </div>
       <label className="mt-2 block text-xs text-admin-ink/70">Notes for us (optional)<textarea className="gs-input" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} /></label>
-      <div className="mt-3 flex items-end justify-between gap-3">
-        <label className="text-xs text-admin-ink/70">Copies of this sheet
-          <input inputMode="numeric" className="gs-input !w-24" value={qty} onChange={(e) => setQty(e.target.value)} />
-        </label>
-        <div className="text-right">
-          <p className="text-xs text-admin-ink/60">{size.label} × {q}</p>
-          <p className="text-2xl font-extrabold tabular-nums">{money(size.price * q)}</p>
-        </div>
-      </div>
+      <label className="mt-3 block text-xs text-admin-ink/70">Copies of this sheet
+        <input inputMode="numeric" className="gs-input !w-24" value={qty} onChange={(e) => setQty(e.target.value)} />
+      </label>
+
+      {config.embed && (
+        <fieldset className="mt-3 grid gap-2">
+          <legend className="mb-1 text-xs font-semibold text-admin-ink/70">How do you want it?</legend>
+          {(["ship", "pickup"] as const).map((f) => (
+            <label key={f} className={`flex cursor-pointer items-start gap-2 rounded-xl border-2 px-3 py-2 text-sm ${fulfillment === f ? "border-[#1d2b4f] bg-[#1d2b4f]/[0.04]" : "border-admin-ink/10"}`}>
+              <input type="radio" name="gs-fulfil" checked={fulfillment === f} onChange={() => setFulfillment(f)} className="mt-1 accent-[#1d2b4f]" />
+              <span className="flex-1">
+                <span className="block font-semibold">{f === "ship" ? "Ship it" : "Pickup in Rosenberg, TX"}</span>
+                <span className="block text-xs text-admin-ink/60">{f === "ship" ? "Ships in 3 to 5 business days." : config.pickupNote}</span>
+              </span>
+              <span className="font-semibold tabular-nums">{money(f === "ship" ? config.shippingPerOrder : 0)}</span>
+            </label>
+          ))}
+        </fieldset>
+      )}
+
+      <dl className="mt-3 space-y-1 border-t border-admin-ink/10 pt-3 text-sm">
+        <div className="flex justify-between"><dt className="text-admin-ink/60">{size.label} × {q}</dt><dd className="tabular-nums">{money(sub)}</dd></div>
+        {config.embed && (
+          <>
+            <div className="flex justify-between"><dt className="text-admin-ink/60">{fulfillment === "ship" ? "Shipping" : "Pickup"}</dt><dd className="tabular-nums">{money(ship)}</dd></div>
+            <div className="flex justify-between"><dt className="text-admin-ink/60">Sales tax ({config.taxRatePercent}%)</dt><dd className="tabular-nums">{money(tax)}</dd></div>
+          </>
+        )}
+        <div className="flex justify-between pt-1 text-lg font-extrabold"><dt>Total</dt><dd className="tabular-nums">{money(config.embed ? total : sub)}</dd></div>
+      </dl>
       <button onClick={go} disabled={disabled || busy} className="gs-btn-primary mt-3 w-full py-3 text-base disabled:cursor-not-allowed disabled:opacity-50">
-        {busy ? "Saving your sheet…" : "Add to cart"}
+        {busy ? (config.embed ? "Opening secure checkout…" : "Saving your sheet…") : config.embed ? "Check out" : "Add to cart"}
       </button>
       {disabled && disabledReason && <p className="mt-2 text-xs text-admin-ink/60">{disabledReason}</p>}
       {error && <p className="mt-2 text-sm text-red-700">{error}</p>}
-      <p className="mt-2 text-[11px] text-admin-ink/50">You&apos;ll finish checkout on buyjmmedia.com. Your print file is saved with your order.</p>
+      <p className="mt-2 text-[11px] text-admin-ink/50">
+        {config.embed
+          ? `You'll pay on Square's secure checkout page${fulfillment === "ship" ? " and enter your shipping address there" : ""}. Your print file is saved with your order.`
+          : "You'll finish checkout on buyjmmedia.com. Your print file is saved with your order."}
+      </p>
     </Card>
   );
 }

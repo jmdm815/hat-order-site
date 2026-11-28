@@ -59,3 +59,28 @@ export function priceCart(items: CartItem[], fulfillment: Fulfillment): PricedCa
   const taxCents = Math.round((subtotalCents * catalog.taxRatePercent) / 100);
   return { lines, itemCount, subtotalCents, shippingCents: ship, taxCents, totalCents: subtotalCents + ship + taxCents };
 }
+
+// ---------------------------------------------------------------- DTF sheets
+export const dtf = catalog.dtf;
+
+export type DtfPriced = {
+  lengthIn: number;
+  copies: number;
+  unitCents: number;
+  subtotalCents: number;
+  shippingCents: number;
+  taxCents: number;
+  totalCents: number;
+};
+
+/** Prices one gang sheet order: copies of one 24"-wide sheet, one flat shipping charge. */
+export function priceDtf(lengthIn: number, copies: number, fulfillment: Fulfillment): DtfPriced | null {
+  const size = dtf.sizes.find((s) => s.lengthIn === lengthIn);
+  if (!size) return null;
+  const n = Math.min(dtf.maxCopies, Math.max(1, Math.floor(copies) || 1));
+  const unitCents = toCents(size.price);
+  const subtotalCents = unitCents * n;
+  const shippingCents = fulfillment === "ship" ? toCents(dtf.shippingPerOrder) : 0;
+  const taxCents = Math.round((subtotalCents * catalog.taxRatePercent) / 100);
+  return { lengthIn, copies: n, unitCents, subtotalCents, shippingCents, taxCents, totalCents: subtotalCents + shippingCents + taxCents };
+}

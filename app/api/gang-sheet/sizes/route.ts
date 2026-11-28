@@ -1,11 +1,31 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+import { dtf, shop } from "@/standalone/jm-site/shop/pricing";
 import { FALLBACK_SIZES, MAX_LENGTH_IN, SHEET_WIDTH_IN, SHOPIFY_PRODUCT_HANDLE, SHOPIFY_STORE, type SheetSize } from "@/lib/gang-sheet";
 
 // Live size templates from the Shopify "DTF Gang Sheet" product, so prices and
 // variant ids always match the store. Cached for 10 minutes.
 let cache: { at: number; sizes: SheetSize[]; live: boolean } | null = null;
 
-export async function GET() {
+// The business website (standalone/jm-site) sells gang sheets through Square
+// with prices from its own catalog, so ?source=jm reads those instead.
+function jmSizes() {
+  const sizes: SheetSize[] = dtf.sizes
+    .filter((s) => s.lengthIn <= MAX_LENGTH_IN)
+    .map((s) => ({ lengthIn: s.lengthIn, label: `24 × ${s.lengthIn} in`, price: s.price, variantId: null, available: true }));
+  return {
+    live: true,
+    sizes,
+    shippingPerOrder: dtf.shippingPerOrder,
+    taxRatePercent: shop.taxRatePercent,
+    maxCopies: dtf.maxCopies,
+    recommendedPpi: dtf.recommendedPpi,
+    minimumPpi: dtf.minimumPpi,
+    pickupNote: shop.pickup.note,
+  };
+}
+
+export async function GET(req: NextRequest) {
+  if (req.nextUrl.searchParams.get("source") === "jm") return NextResponse.json(jmSizes());
   if (cache && Date.now() - cache.at < 10 * 60 * 1000) return NextResponse.json(cache);
   try {
     const res = await fetch(`${SHOPIFY_STORE}/products/${SHOPIFY_PRODUCT_HANDLE}.js`, { cache: "no-store" });

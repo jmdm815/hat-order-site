@@ -1,5 +1,3 @@
-const DTF_PAGE = "https://buyjmmedia.com/pages/dtf-transfers";
-
 export default function Footer() {
   return (
     <footer className="foot">
@@ -14,7 +12,7 @@ export default function Footer() {
             <a href="/#process">How it works</a>
             <a href="/#catalogs">Catalogs</a>
             <a href="/shop">Products</a>
-            <a href={DTF_PAGE}>DTF transfers</a>
+            <a href="/dtf-transfers">DTF transfers</a>
             <a href="/#quote">Get a quote</a>
           </nav>
           <div className="social">
