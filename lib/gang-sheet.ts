@@ -73,6 +73,7 @@ export type GangSheetRecord = {
   assets: SheetAsset[];
   items: SheetItem[]; // empty in upload mode
   uploadedSheet?: SheetAsset; // upload mode: the customer's finished sheet
+  uploadWidthIn?: number; // upload mode: printed width in inches (actual size, or 24 when scaled to fill; missing = 24)
   customer: SheetCustomer;
   status: "rendering" | "ready" | "failed";
   pngUrl?: string; // final 300 dpi print file

@@ -17,11 +17,17 @@ export async function renderSheet(rec: GangSheetRecord): Promise<GangSheetRecord
       const res = await fetchPrivateBlob(rec.uploadedSheet.url);
       if (!res.ok) throw new Error(`Couldn't read the uploaded sheet (${res.status})`);
       const buf = Buffer.from(await res.arrayBuffer());
-      // Normalise to PNG at 300 dpi metadata, 7200 px wide (resample only if needed).
+      // Print at the width the customer chose: actual size (default) or scaled
+      // to fill 24". Resample to 300 dpi only if needed, then pad the right
+      // side with transparency so the print file is always 7200 px (24") wide.
       const meta = await sharp(buf, { limitInputPixels: false }).metadata();
+      const targetW = Math.min(SHEET_WIDTH_IN * DPI, Math.round((rec.uploadWidthIn ?? SHEET_WIDTH_IN) * DPI));
       let img = sharp(buf, { limitInputPixels: false }).ensureAlpha();
-      if (meta.width !== SHEET_WIDTH_IN * DPI) img = img.resize({ width: SHEET_WIDTH_IN * DPI, kernel: "lanczos3" });
-      png = await img.png({ compressionLevel: 6 }).withMetadata({ density: DPI }).toBuffer();
+      if (meta.width !== targetW) img = img.resize({ width: targetW, kernel: "lanczos3" });
+      let out = await img.png({ compressionLevel: 1 }).toBuffer();
+      const pad = SHEET_WIDTH_IN * DPI - targetW;
+      if (pad > 0) out = await sharp(out, { limitInputPixels: false }).extend({ right: pad, background: { r: 0, g: 0, b: 0, alpha: 0 } }).png({ compressionLevel: 1 }).toBuffer();
+      png = await sharp(out, { limitInputPixels: false }).png({ compressionLevel: 6 }).withMetadata({ density: DPI }).toBuffer();
     } else {
       const W = SHEET_WIDTH_IN * DPI;
       const H = Math.round(rec.lengthIn * DPI);

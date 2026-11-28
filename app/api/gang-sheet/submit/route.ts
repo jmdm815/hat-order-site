@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse, after } from "next/server";
 import {
-  MAX_LENGTH_IN, SHEET_WIDTH_IN, checkSheet, sheetNumber, sizeFor, usedLength,
+  MAX_LENGTH_IN, MIN_PPI, SHEET_WIDTH_IN, checkSheet, sheetNumber, sizeFor, usedLength,
   type GangSheetRecord, type SheetAsset, type SheetItem, type SheetSize,
 } from "@/lib/gang-sheet";
 import { isOurBlobUrl, saveSheet } from "@/lib/gang-sheet-store";
@@ -16,6 +16,7 @@ type Body = {
   assets?: SheetAsset[];
   items?: SheetItem[];
   uploadedSheet?: SheetAsset;
+  uploadWidthIn?: number;
   customer?: { name?: string; email?: string; phone?: string; notes?: string };
 };
 
@@ -53,7 +54,10 @@ export async function POST(req: NextRequest) {
 
   if (b.mode === "upload") {
     if (!okAsset(b.uploadedSheet)) return NextResponse.json({ error: "Upload your gang sheet file first." }, { status: 400 });
-    const lenFromFile = (b.uploadedSheet.pxH / b.uploadedSheet.pxW) * SHEET_WIDTH_IN;
+    const widthIn = Math.min(SHEET_WIDTH_IN, Math.max(0.5, Number(b.uploadWidthIn) || SHEET_WIDTH_IN));
+    const lenFromFile = (b.uploadedSheet.pxH / b.uploadedSheet.pxW) * widthIn;
+    if ((b.uploadedSheet.pxW / widthIn) < MIN_PPI - 0.5) return NextResponse.json({ error: `At ${widthIn.toFixed(1)}" wide your file is under ${MIN_PPI} PPI. Upload a larger file.` }, { status: 400 });
+    rec.uploadWidthIn = Math.round(widthIn * 1000) / 1000;
     if (lenFromFile > size.lengthIn + 0.5) return NextResponse.json({ error: `Your file is about ${lenFromFile.toFixed(1)}" long — pick a bigger sheet.` }, { status: 400 });
     rec.uploadedSheet = { ...b.uploadedSheet, name: str(b.uploadedSheet.name, 200) ?? "sheet" };
   } else {

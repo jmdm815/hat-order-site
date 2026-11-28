@@ -640,6 +640,7 @@ function UploadMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConf
   const [bg, setBg] = useState("checker");
   const [file, setFile] = useState<null | { asset: SheetAsset & { previewUrl: string }; dpiMeta: number | null; status: "uploading" | "ready" | "error"; progress: number; error?: string }>(null);
   const [manualLen, setManualLen] = useState<number | null>(null);
+  const [scaleUp, setScaleUp] = useState(false);
   const ref = useRef<HTMLInputElement>(null);
 
   async function onFile(f: File) {
@@ -651,14 +652,22 @@ function UploadMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConf
     const asset = { id: uid(), name: f.name, url: "", contentType: f.type, ...info, previewUrl };
     setFile({ asset, dpiMeta, status: "uploading", progress: 0 });
     setManualLen(null);
+    setScaleUp(false);
     uploadToBlob(f, (p) => setFile((s) => (s ? { ...s, progress: p } : s)))
       .then((url) => setFile((s) => (s ? { ...s, status: "ready", asset: { ...s.asset, url } } : s)))
       .catch((e) => setFile((s) => (s ? { ...s, status: "error", error: e instanceof Error ? e.message : "Upload failed" } : s)));
   }
 
   const a = file?.asset;
-  const lenIn = a ? (a.pxH / a.pxW) * SHEET_WIDTH_IN : 0;
-  const effDpi = a ? a.pxW / SHEET_WIDTH_IN : 0;
+  // Actual size comes from the file's PPI setting (300 assumed when missing).
+  // Default: print at actual size; never scale up unless the customer asks.
+  const fileDpi = file?.dpiMeta && file.dpiMeta >= 30 ? file.dpiMeta : DPI;
+  const naturalW = a ? a.pxW / fileDpi : 0;
+  const tooWide = naturalW > SHEET_WIDTH_IN + 0.01;
+  const canScaleUp = !!a && naturalW < SHEET_WIDTH_IN - 0.05;
+  const widthIn = !a ? SHEET_WIDTH_IN : tooWide || (scaleUp && canScaleUp) ? SHEET_WIDTH_IN : naturalW;
+  const lenIn = a ? (a.pxH / a.pxW) * widthIn : 0;
+  const effDpi = a ? a.pxW / widthIn : 0;
   const fit = a ? sizeFor(sizes, lenIn - 0.5) : null;
   const size = sizes.find((s) => s.lengthIn === manualLen) ?? fit ?? sizes[0];
   const issues: { level: "error" | "warn"; message: string }[] = [];
@@ -666,10 +675,12 @@ function UploadMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConf
     if (lenIn > MAX_LENGTH_IN + 0.5) issues.push({ level: "error", message: `Your sheet is about ${lenIn.toFixed(1)}" long. The longest sheet is ${MAX_LENGTH_IN}" — split it into two files.` });
     else if (lenIn > size.lengthIn + 0.5) issues.push({ level: "error", message: `Your file is about ${lenIn.toFixed(1)}" long — pick at least the ${fit?.lengthIn}" sheet.` });
     const lvl = ppiLevel(effDpi);
-    if (lvl === "low") issues.push({ level: "error", message: `At 24" wide your file is only ${Math.round(effDpi)} PPI (${a.pxW}px wide), under the ${MIN_PPI} PPI minimum. It needs to be at least ${SHEET_WIDTH_IN * MIN_PPI}px wide, and ${SHEET_WIDTH_IN * RECOMMENDED_PPI}px (${RECOMMENDED_PPI} PPI) is best.` });
-    else if (lvl === "ok") issues.push({ level: "warn", message: `At 24" wide your file is ${Math.round(effDpi)} PPI. It will print, but ${SHEET_WIDTH_IN * RECOMMENDED_PPI}px wide (${RECOMMENDED_PPI} PPI) is sharpest.` });
+    const at = `At ${round3(widthIn).toFixed(1)}" wide`;
+    if (lvl === "low") issues.push({ level: "error", message: `${at} your file is only ${Math.round(effDpi)} PPI, under the ${MIN_PPI} PPI minimum.${scaleUp ? " Turn off scaling or upload a larger file." : " Upload a larger file."}` });
+    else if (lvl === "ok") issues.push({ level: "warn", message: `${at} your file is ${Math.round(effDpi)} PPI. It will print, but ${RECOMMENDED_PPI} PPI is sharpest.` });
+    if (tooWide) issues.push({ level: "warn", message: `Your file is ${naturalW.toFixed(1)}" wide at ${fileDpi} PPI, wider than our 24" sheet, so we'll shrink it to 24" wide.` });
     if (!a.hasTransparency) issues.push({ level: "warn", message: "No transparent background found, so the whole background will print. Save as PNG with transparency unless that's intended." });
-    if (file?.dpiMeta && Math.abs(a.pxW / file.dpiMeta - SHEET_WIDTH_IN) > 0.5) issues.push({ level: "warn", message: `Your file is set to ${(a.pxW / file.dpiMeta).toFixed(1)}" wide at ${file.dpiMeta} dpi. We'll print it scaled to 24" wide.` });
+
   }
   const blocking = issues.filter((i) => i.level === "error");
 
@@ -680,13 +691,24 @@ function UploadMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConf
           <div onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); if (e.dataTransfer.files[0]) onFile(e.dataTransfer.files[0]); }} onClick={() => ref.current?.click()}
             className="cursor-pointer rounded-xl border-2 border-dashed border-admin-ink/20 bg-admin-bg/60 px-4 py-6 text-center hover:border-admin-accent">
             <p className="font-semibold">{a ? "Replace file" : "Drop your sheet or click to upload"}</p>
-            <p className="mt-1 text-xs text-admin-ink/60">PNG, 24&quot; wide (7200px at {RECOMMENDED_PPI} PPI; {SHEET_WIDTH_IN * MIN_PPI}px minimum), transparent background, up to {MAX_LENGTH_IN}&quot; long.</p>
+            <p className="mt-1 text-xs text-admin-ink/60">PNG at {RECOMMENDED_PPI} PPI with a transparent background, up to 24&quot; wide (7200px) and {MAX_LENGTH_IN}&quot; long. It prints at its actual size.</p>
             <input ref={ref} type="file" accept="image/png,image/jpeg,image/tiff,image/webp" className="hidden" onChange={(e) => { if (e.target.files?.[0]) onFile(e.target.files[0]); e.target.value = ""; }} />
           </div>
           {a && (
             <div className="mt-3 text-sm space-y-1">
               <p className="font-semibold truncate">{a.name}</p>
-              <p className="text-admin-ink/70">{a.pxW}×{a.pxH}px → 24&quot; × {lenIn.toFixed(1)}&quot;</p>
+              <p className="text-admin-ink/70">{a.pxW}×{a.pxH}px{file?.dpiMeta ? ` at ${file.dpiMeta} PPI` : ""} → prints {round3(widthIn).toFixed(1)}&quot; × {lenIn.toFixed(1)}&quot;</p>
+              {canScaleUp && (
+                <label className="mt-2 flex items-start gap-2 rounded-lg border border-admin-ink/10 bg-admin-bg/60 px-2.5 py-2">
+                  <input type="checkbox" className="mt-0.5" checked={scaleUp} onChange={(e) => { setScaleUp(e.target.checked); setManualLen(null); }} />
+                  <span>
+                    <span className="block font-semibold">Scale up to fill the full 24&quot; width</span>
+                    <span className="block text-xs text-admin-ink/60">
+                      Off: prints at actual size, {naturalW.toFixed(1)}&quot; wide. On: {(a.pxW / SHEET_WIDTH_IN).toFixed(0)} PPI at 24&quot; wide.
+                    </span>
+                  </span>
+                </label>
+              )}
               <div className="pt-2"><PpiMeter ppi={effDpi} /></div>
               {file!.status === "uploading" && <p className="text-blue-700">Uploading {Math.round(file!.progress)}%</p>}
               {file!.status === "error" && <p className="text-red-700">Upload failed: {file!.error}</p>}
@@ -710,7 +732,7 @@ function UploadMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConf
           message={null}
           submit={(quantity, customer) => {
             const { previewUrl: _p, ...uploadedSheet } = a!; void _p;
-            return fetch("/api/gang-sheet/submit", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: "upload", source: config.embed ? "jm" : "shopify", lengthIn: size.lengthIn, quantity, customer, uploadedSheet }) });
+            return fetch("/api/gang-sheet/submit", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: "upload", source: config.embed ? "jm" : "shopify", lengthIn: size.lengthIn, quantity, customer, uploadedSheet, uploadWidthIn: round3(widthIn) }) });
           }}
         />
       </section>
