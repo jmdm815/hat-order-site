@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { upload } from "@vercel/blob/client";
 import {
   DEFAULT_GAP_IN, DPI, MAX_LENGTH_IN, MIN_PPI, RECOMMENDED_PPI, SHEET_WIDTH_IN, SHOPIFY_STORE,
-  checkSheet, effectiveDpi, packItems, ppiLevel, rotatedBox, round3, sizeFor, usedLength,
+  checkSheet, effectiveDpi, findOpenSpot, packItems, ppiLevel, rotatedBox, round3, sizeFor, usedLength,
   type PpiLevel, type Rotation, type SheetAsset, type SheetItem, type SheetSize,
 } from "@/lib/gang-sheet";
 
@@ -350,6 +350,32 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
       return { assetId: it.assetId, w: it.rot % 180 ? art.w : it.w, h: it.rot % 180 ? art.h : it.h, rot: 0 as Rotation };
     }), g, uid);
 
+  // One more copy of a design, same size and turn as its other copies (or the
+  // width typed in its card), dropped into the first open spot.
+  function plusOne(a: LocalAsset) {
+    const like = [...items].reverse().find((i) => i.assetId === a.id);
+    let w: number, h: number, rot: Rotation = 0;
+    if (like) { w = like.w; h = like.h; rot = like.rot; }
+    else {
+      w = Number(a.addW);
+      if (!(w > 0)) { setMessage("Enter a width first."); return; }
+      h = round3((w * a.pxH) / a.pxW);
+      if (w > SHEET_WIDTH_IN) { [w, h] = [h, w]; rot = 90; }
+      if (w > SHEET_WIDTH_IN) { setMessage(`That's wider than the 24" sheet.`); return; }
+    }
+    const spot = findOpenSpot(items, w, h, gap);
+    commit([...items, { id: uid(), assetId: a.id, x: spot.x, y: spot.y, w, h, rot }]);
+    setMessage(null);
+  }
+  // One less copy: removes the copy furthest down the sheet.
+  function minusOne(a: LocalAsset) {
+    const mine = items.filter((i) => i.assetId === a.id);
+    if (!mine.length) return;
+    const last = mine.reduce((m, i) => (i.y > m.y || (i.y === m.y && i.x > m.x) ? i : m));
+    commit(items.filter((i) => i.id !== last.id));
+    if (selected === last.id) setSelected(null);
+  }
+
   function addCopies(a: LocalAsset) {
     const w = Number(a.addW), qty = Math.floor(Number(a.addQty));
     if (!(w > 0) || !(qty > 0)) { setMessage("Enter a width and quantity."); return; }
@@ -476,7 +502,6 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
                           {!a.hasTransparency && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-amber-800">No transparent background</span>}
                           {a.status === "uploading" && <span className="rounded bg-blue-50 px-1.5 py-0.5 text-blue-700">Uploading {Math.round(a.progress)}%</span>}
                           {a.status === "error" && <span className="rounded bg-red-50 px-1.5 py-0.5 text-red-700">Upload failed</span>}
-                          {count > 0 && <span className="rounded bg-admin-ink/5 px-1.5 py-0.5">{count} on sheet</span>}
                         </div>
                       </div>
                       <button onClick={() => removeAsset(a.id)} className="self-start text-admin-ink/40 hover:text-red-600 text-lg leading-none" aria-label={`Remove ${a.name}`}>×</button>
@@ -489,6 +514,14 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
                         <input inputMode="numeric" className="gs-input" value={a.addQty} onChange={(e) => setAssets((all) => all.map((x) => (x.id === a.id ? { ...x, addQty: e.target.value } : x)))} />
                       </label>
                       <button onClick={() => addCopies(a)} className="gs-btn-primary h-[38px]">Add</button>
+                    </div>
+                    <div className="mt-3 flex items-center justify-between rounded-lg bg-admin-bg/70 px-2.5 py-1.5">
+                      <span className="text-xs font-semibold text-admin-ink/70">Copies on sheet</span>
+                      <div className="flex items-center gap-1" role="group" aria-label={`Copies of ${a.name} on the sheet`}>
+                        <button type="button" onClick={() => minusOne(a)} disabled={count === 0} className="gs-btn h-8 w-8 !px-0 text-lg leading-none" aria-label={`One less ${a.name}`}>−</button>
+                        <span className="w-9 text-center font-bold tabular-nums" aria-live="polite">{count}</span>
+                        <button type="button" onClick={() => plusOne(a)} className="gs-btn h-8 w-8 !px-0 text-lg leading-none" aria-label={`One more ${a.name}`}>+</button>
+                      </div>
                     </div>
                     {Number(a.addW) > 0 && (
                       <p className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-admin-ink/60">

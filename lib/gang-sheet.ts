@@ -107,6 +107,22 @@ export function outOfBounds(it: SheetItem, lengthIn: number, tol = 0.005) {
   return it.x < -tol || it.y < -tol || it.x + it.w > SHEET_WIDTH_IN + tol || it.y + it.h > lengthIn + tol;
 }
 
+/**
+ * First open spot for a w×h box that keeps `gap` clear of every placed item,
+ * scanning top to bottom, left to right. Existing items never move.
+ */
+export function findOpenSpot(items: SheetItem[], w: number, h: number, gap: number, step = 0.25): { x: number; y: number } {
+  const limitY = items.reduce((m, it) => Math.max(m, it.y + it.h), 0) + gap;
+  const clash = (x: number, y: number) =>
+    items.some((it) => x < it.x + it.w + gap - 1e-6 && it.x < x + w + gap - 1e-6 && y < it.y + it.h + gap - 1e-6 && it.y < y + h + gap - 1e-6);
+  for (let y = 0; y <= limitY + 1e-6; y = round3(y + step)) {
+    for (let x = 0; x + w <= SHEET_WIDTH_IN + 1e-6; x = round3(x + step)) {
+      if (!clash(x, y)) return { x, y };
+    }
+  }
+  return { x: 0, y: round3(limitY) };
+}
+
 /** Bottom edge of the lowest item (inches). */
 export function usedLength(items: SheetItem[]) {
   return items.reduce((m, it) => Math.max(m, it.y + it.h), 0);
