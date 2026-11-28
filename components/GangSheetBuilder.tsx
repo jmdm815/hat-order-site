@@ -126,6 +126,7 @@ type LocalAsset = SheetAsset & {
 
 const uid = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : Math.random().toString(36).slice(2));
 const SNAP = 0.125;
+const TIGHT_GAP_IN = 0.125; // closer than this needs a careful look before cutting
 const snap = (n: number) => Math.round(n / SNAP) * SNAP;
 const money = (n: number) => `$${n.toFixed(2)}`;
 const fmtIn = (n: number) => `${round3(n).toFixed(n % 1 ? 2 : 0)}"`;
@@ -273,6 +274,36 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
   const [message, setMessage] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
+  // ---------- undo / redo (snapshots of the placed items)
+  const [past, setPast] = useState<SheetItem[][]>([]);
+  const [future, setFuture] = useState<SheetItem[][]>([]);
+  const itemsRef = useRef(items);
+  useEffect(() => { itemsRef.current = items; }, [items]);
+  const snapshot = useCallback(() => {
+    const cur = itemsRef.current;
+    setPast((p) => (p.length && p[p.length - 1] === cur ? p : [...p.slice(-59), cur]));
+    setFuture([]);
+  }, []);
+  const commit = useCallback((next: SheetItem[]) => { snapshot(); setItems(next); }, [snapshot]);
+  const undo = useCallback(() => {
+    if (!past.length) return;
+    setFuture((f) => [itemsRef.current, ...f]);
+    setItems(past[past.length - 1]);
+    setPast(past.slice(0, -1));
+    setSelected(null);
+  }, [past]);
+  const redo = useCallback(() => {
+    if (!future.length) return;
+    setPast((p) => [...p, itemsRef.current]);
+    setItems(future[0]);
+    setFuture(future.slice(1));
+    setSelected(null);
+  }, [future]);
+
+  // ---------- "scale all" slider: live while dragging, one undo step per drag
+  const scaleBase = useRef<SheetItem[] | null>(null);
+  const [scalePct, setScalePct] = useState(100);
+
   const used = usedLength(items);
   const autoFit = sizeFor(sizes, Math.max(used, 0.01));
   const size: SheetSize = autoSize ? autoFit ?? sizes[sizes.length - 1] : sizes.find((s) => s.lengthIn === manualLen) ?? sizes[0];
@@ -281,8 +312,9 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
     const list = checkSheet(items, assets, size.lengthIn);
     if (used > MAX_LENGTH_IN + 0.01) list.unshift({ level: "error", message: `Your designs need ${fmtIn(used)} of sheet — the longest sheet is ${MAX_LENGTH_IN}". Remove some or make them smaller.` });
     else if (!autoSize && used > size.lengthIn + 0.01) list.unshift({ level: "error", message: `Designs run ${fmtIn(used)} long — past the ${size.lengthIn}" sheet. Pick a longer sheet or turn on auto size.` });
+    if (items.length > 1 && gap < TIGHT_GAP_IN) list.push({ level: "warn", message: `Spacing is ${gap}". Check that every design has room to be cut apart; ${TIGHT_GAP_IN}" or more is safest.` });
     return list;
-  }, [items, assets, size.lengthIn, used, autoSize]);
+  }, [items, assets, size.lengthIn, used, autoSize, gap]);
   const blocking = issues.filter((i) => i.level === "error");
   const itemIssue = (id: string) => issues.find((i) => i.itemId === id && i.level === "error") ?? issues.find((i) => i.itemId === id);
 
@@ -308,7 +340,7 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
 
   const removeAsset = (id: string) => {
     setAssets((a) => a.filter((x) => x.id !== id));
-    setItems((it) => it.filter((x) => x.assetId !== id));
+    if (items.some((x) => x.assetId === id)) commit(items.filter((x) => x.assetId !== id));
   };
 
   // ---------- placing
@@ -328,7 +360,7 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
       ...items.map((it) => ({ assetId: it.assetId, w: it.rot % 180 ? it.h : it.w, h: it.rot % 180 ? it.w : it.h, rot: 0 as Rotation })),
       ...Array.from({ length: qty }, () => ({ assetId: a.id, w, h, rot: 0 as Rotation })),
     ];
-    setItems(packItems(reqs, gap, uid));
+    commit(packItems(reqs, gap, uid));
     setMessage(null);
   }
 
@@ -339,28 +371,62 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
   function rotateSel() {
     if (!sel) return;
     const rot = ((sel.rot + 90) % 360) as Rotation;
+    snapshot();
     update(sel.id, { rot, w: sel.h, h: sel.w, x: Math.min(sel.x, Math.max(0, SHEET_WIDTH_IN - sel.h)) });
   }
   function duplicateSel() {
     if (!sel) return;
     const copy = { ...sel, id: uid() };
     const placed = packItems([...items, copy].map((it) => ({ assetId: it.assetId, w: it.rot % 180 ? it.h : it.w, h: it.rot % 180 ? it.w : it.h, rot: 0 as Rotation })), gap, uid);
-    setItems(placed);
+    commit(placed);
     setSelected(null);
   }
   function resizeSel(newW: number) {
     if (!sel || !selAsset || !(newW > 0)) return;
     const ratio = sel.h / sel.w;
     const w = Math.min(SHEET_WIDTH_IN, round3(newW));
+    snapshot();
     update(sel.id, { w, h: round3(w * ratio), x: Math.min(sel.x, Math.max(0, SHEET_WIDTH_IN - w)) });
   }
 
+  function scaleAll(pct: number) {
+    if (!scaleBase.current) {
+      if (!items.length) return;
+      scaleBase.current = items;
+      snapshot();
+    }
+    setScalePct(pct);
+    const f = pct / 100;
+    const reqs = scaleBase.current.map((it) => {
+      const sideways = it.rot % 180 !== 0;
+      let w = (sideways ? it.h : it.w) * f;
+      let h = (sideways ? it.w : it.h) * f;
+      const over = Math.min(w, h) / SHEET_WIDTH_IN; // must fit across the 24" sheet one way or the other
+      if (over > 1) { w /= over; h /= over; }
+      return { assetId: it.assetId, w: round3(w), h: round3(h), rot: 0 as Rotation };
+    });
+    setItems(packItems(reqs, gap, uid));
+    setSelected(null);
+  }
+  function endScale() {
+    scaleBase.current = null;
+    setScalePct(100);
+  }
+  const arrange = (g = gap) => { if (items.length) { commit(repack(items, g)); setSelected(null); } };
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!selected || (e.target as HTMLElement)?.closest("input,textarea,select")) return;
+      const typing = (e.target as HTMLElement)?.closest("input,textarea,select");
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z" && !typing) {
+        e.preventDefault();
+        if (e.shiftKey) redo(); else undo();
+        return;
+      }
+      if (!selected || typing) return;
       const it = items.find((i) => i.id === selected);
       if (!it) return;
       const step = e.shiftKey ? 1 : SNAP;
+      if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Delete", "Backspace"].includes(e.key)) snapshot();
       if (e.key === "Delete" || e.key === "Backspace") { setItems((all) => all.filter((i) => i.id !== selected)); setSelected(null); e.preventDefault(); }
       else if (e.key === "ArrowLeft") { update(it.id, { x: Math.max(0, it.x - step) }); e.preventDefault(); }
       else if (e.key === "ArrowRight") { update(it.id, { x: Math.min(SHEET_WIDTH_IN - it.w, it.x + step) }); e.preventDefault(); }
@@ -369,7 +435,7 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selected, items]);
+  }, [selected, items, undo, redo, snapshot]);
 
   const uploading = assets.some((a) => a.status === "uploading");
   const failedUpload = assets.some((a) => a.status === "error" && items.some((i) => i.assetId === a.id));
@@ -437,25 +503,6 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
           )}
         </Card>
 
-        <Card title="2. Sheet">
-          <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={autoSize} onChange={(e) => { setAutoSize(e.target.checked); if (!e.target.checked) setManualLen(size.lengthIn); }} />
-            Pick the smallest sheet that fits automatically
-          </label>
-          <select disabled={autoSize} value={size.lengthIn} onChange={(e) => setManualLen(Number(e.target.value))} className="gs-input mt-2 disabled:opacity-60">
-            {sizes.map((s) => <option key={s.lengthIn} value={s.lengthIn}>{s.label} · {money(s.price)}</option>)}
-          </select>
-          <p className="mt-2 text-xs text-admin-ink/60">Designs use {fmtIn(used)} of the {size.lengthIn}&quot; length. Sheets are always 24&quot; wide, up to {MAX_LENGTH_IN}&quot; long.</p>
-          <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
-            <button onClick={() => { setItems(repack(items)); setSelected(null); }} disabled={!items.length} className="gs-btn">Auto-arrange</button>
-            <label className="text-xs text-admin-ink/70 flex items-center gap-1">Spacing
-              <select value={gap} onChange={(e) => { const g = Number(e.target.value); setGap(g); if (items.length) setItems(repack(items, g)); }} className="gs-input !mt-0 !w-auto py-1">
-                {[0.125, 0.25, 0.375, 0.5].map((g) => <option key={g} value={g}>{g}&quot;</option>)}
-              </select>
-            </label>
-            <button onClick={() => { setItems([]); setSelected(null); }} disabled={!items.length} className="gs-btn text-red-700">Clear sheet</button>
-          </div>
-        </Card>
 
         {sel && selAsset && (
           <Card title="Selected design">
@@ -473,13 +520,14 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
             <div className="mt-3 flex flex-wrap gap-2">
               <button onClick={rotateSel} className="gs-btn">Rotate 90°</button>
               <button onClick={duplicateSel} className="gs-btn">Duplicate</button>
-              <button onClick={() => { setItems((all) => all.filter((i) => i.id !== sel.id)); setSelected(null); }} className="gs-btn text-red-700">Delete</button>
+              <button onClick={() => { commit(items.filter((i) => i.id !== sel.id)); setSelected(null); }} className="gs-btn text-red-700">Delete</button>
             </div>
-            <p className="mt-2 text-[11px] text-admin-ink/50">Drag to move, drag the corner to resize. Arrow keys nudge ⅛&quot; (Shift = 1&quot;).</p>
+            <p className="mt-2 text-[11px] text-admin-ink/50">Drag to move, drag the corner to resize. Arrow keys nudge ⅛&quot; (Shift = 1&quot;). Ctrl/⌘+Z undoes.</p>
           </Card>
         )}
 
         <Checkout
+          step={2}
           config={config}
           size={size}
           issues={issues}
@@ -503,13 +551,65 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
 
       {/* ------------------------------------------------ sheet canvas */}
       <section className="min-w-0">
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-sm">
-          <p className="font-semibold">{size.label} · {money(size.price)} <span className="font-normal text-admin-ink/60">· {items.length} design{items.length === 1 ? "" : "s"}</span></p>
-          <BackgroundPicker value={bg} onChange={setBg} />
-          <div className="flex items-center gap-1">
-            <button className="gs-btn px-2.5" onClick={() => setZoom((z) => Math.max(0.5, z - 0.25))} aria-label="Zoom out">−</button>
-            <span className="w-12 text-center tabular-nums">{Math.round(zoom * 100)}%</span>
-            <button className="gs-btn px-2.5" onClick={() => setZoom((z) => Math.min(4, z + 0.25))} aria-label="Zoom in">+</button>
+        <div className="sticky top-0 z-20 mb-2 space-y-3 rounded-xl border border-admin-ink/10 bg-white p-3 shadow-sm text-sm">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <label className="flex items-center gap-2 font-semibold">
+              <span className="sr-only">Sheet size</span>
+              <select
+                value={autoSize ? "auto" : String(size.lengthIn)}
+                onChange={(e) => { if (e.target.value === "auto") setAutoSize(true); else { setAutoSize(false); setManualLen(Number(e.target.value)); } }}
+                className="gs-input !mt-0 !w-auto font-semibold"
+              >
+                <option value="auto">Auto size: {size.label} · {money(size.price)}</option>
+                {sizes.map((s) => <option key={s.lengthIn} value={s.lengthIn}>{s.label} · {money(s.price)}</option>)}
+              </select>
+            </label>
+            <span className="text-admin-ink/60">{items.length} design{items.length === 1 ? "" : "s"} · {fmtIn(used)} of {size.lengthIn}&quot; used</span>
+            <div className="ml-auto flex items-center gap-1">
+              <button className="gs-btn px-2.5" onClick={undo} disabled={!past.length} aria-label="Undo" title="Undo (Ctrl/⌘+Z)">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" /></svg>
+              </button>
+              <button className="gs-btn px-2.5" onClick={redo} disabled={!future.length} aria-label="Redo" title="Redo (Shift+Ctrl/⌘+Z)">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m15 14 5-5-5-5" /><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13" /></svg>
+              </button>
+              <span className="mx-1 h-6 w-px bg-admin-ink/15" aria-hidden="true" />
+              <button className="gs-btn px-2.5" onClick={() => setZoom((z) => Math.max(0.5, z - 0.25))} aria-label="Zoom out">−</button>
+              <span className="w-11 text-center tabular-nums">{Math.round(zoom * 100)}%</span>
+              <button className="gs-btn px-2.5" onClick={() => setZoom((z) => Math.min(4, z + 0.25))} aria-label="Zoom in">+</button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <button onClick={() => arrange()} disabled={!items.length} className="gs-btn-primary" title="Re-pack every design with the spacing below">Auto-arrange</button>
+            <label className="flex min-w-[220px] flex-1 items-center gap-2">
+              <span className="whitespace-nowrap font-semibold">Scale all</span>
+              <input
+                type="range" min={25} max={300} step={1} value={scalePct} disabled={!items.length}
+                onChange={(e) => scaleAll(Number(e.target.value))}
+                onPointerUp={endScale} onKeyUp={endScale} onBlur={endScale} onTouchEnd={endScale}
+                className="flex-1 accent-[#d42a32]"
+                aria-label="Scale all designs"
+              />
+              <span className="w-12 text-right tabular-nums text-admin-ink/70">{scalePct}%</span>
+            </label>
+            <label className="flex items-center gap-2">
+              <span className="font-semibold">Spacing</span>
+              <input
+                type="number" inputMode="decimal" min={0} step={0.0625} value={gap}
+                onChange={(e) => { const g = Math.max(0, Number(e.target.value) || 0); setGap(g); if (items.length) arrange(g); }}
+                className="gs-input !mt-0 !w-20 py-1"
+                aria-label="Spacing between designs, in inches"
+              />
+              <span className="text-admin-ink/60">in</span>
+            </label>
+            <button onClick={() => { commit([]); setSelected(null); }} disabled={!items.length} className="gs-btn text-red-700">Clear</button>
+          </div>
+          {gap < TIGHT_GAP_IN && items.length > 1 && (
+            <p className="rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs text-amber-900">Spacing under {TIGHT_GAP_IN}&quot; is tight. Check that designs don&apos;t touch and have room to be cut apart.</p>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-admin-ink/10 pt-2">
+            <BackgroundPicker value={bg} onChange={setBg} />
+            <span className="text-xs text-admin-ink/60">Moved something? Press Auto-arrange to tidy the sheet.</span>
           </div>
         </div>
         <SheetCanvas
@@ -521,6 +621,7 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
           selected={selected}
           onSelect={setSelected}
           onChange={update}
+          onBegin={snapshot}
           issueFor={itemIssue}
           bg={bg}
         />
@@ -533,11 +634,11 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
 // ---------------------------------------------------------------------------
 function SheetCanvas(props: {
   lengthIn: number; sheetLen: number; zoom: number; items: SheetItem[]; assetsById: Map<string, LocalAsset>;
-  selected: string | null; onSelect: (id: string | null) => void; onChange: (id: string, p: Partial<SheetItem>) => void;
+  selected: string | null; onSelect: (id: string | null) => void; onChange: (id: string, p: Partial<SheetItem>) => void; onBegin: () => void;
   issueFor: (id: string) => { level: "error" | "warn" } | undefined;
   bg: string;
 }) {
-  const { lengthIn, sheetLen, zoom, items, assetsById, selected, onSelect, onChange, issueFor, bg } = props;
+  const { lengthIn, sheetLen, zoom, items, assetsById, selected, onSelect, onChange, onBegin, issueFor, bg } = props;
   const dark = bg !== "checker" && isDark(bg);
   const line = dark ? "255,255,255" : "23,32,56";
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -557,6 +658,7 @@ function SheetCanvas(props: {
     e.stopPropagation();
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
     onSelect(it.id);
+    onBegin();
     drag.current = { id: it.id, kind, sx: e.clientX, sy: e.clientY, ox: it.x, oy: it.y, ow: it.w, oh: it.h };
   };
   const onPointerMove = (e: React.PointerEvent) => {
@@ -724,6 +826,7 @@ function UploadMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConf
           </Card>
         )}
         <Checkout
+          step={3}
           config={config}
           size={size}
           issues={issues}
@@ -756,6 +859,7 @@ function UploadMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConf
 
 // ===========================================================================
 function Checkout(props: {
+  step: number;
   config: BuilderConfig;
   size: SheetSize;
   issues: { level: "error" | "warn"; message: string }[];
@@ -764,7 +868,7 @@ function Checkout(props: {
   message: string | null;
   submit: (quantity: number, customer: { name: string; email: string; notes: string }) => Promise<Response>;
 }) {
-  const { config, size, issues, disabled, disabledReason, message, submit } = props;
+  const { step, config, size, issues, disabled, disabledReason, message, submit } = props;
   const [qty, setQty] = useState("1");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -806,7 +910,7 @@ function Checkout(props: {
   }
 
   return (
-    <Card title={config.embed ? "3. Check out" : "3. Add to cart"}>
+    <Card title={`${step}. ${config.embed ? "Check out" : "Add to cart"}`}>
       {issues.length > 0 && (
         <ul className="mb-3 space-y-1.5 text-sm">
           {issues.slice(0, 6).map((i, k) => (
