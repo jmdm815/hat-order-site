@@ -82,7 +82,8 @@ export type GangSheetRecord = {
   error?: string;
   createdAt: string;
   renderedAt?: string;
-  checkout?: { ref: string; fulfillment: "ship" | "pickup"; totalCents: number; at: string };
+  // Set when the customer heads to Square (from the designer or the website cart).
+  checkout?: { ref: string; fulfillment: "ship" | "pickup"; totalCents: number; at: string; copies?: number; squareOrderId?: string };
 };
 
 // ---------------------------------------------------------------- geometry

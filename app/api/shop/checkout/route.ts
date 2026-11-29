@@ -3,7 +3,9 @@ import { NextRequest, NextResponse } from "next/server";
 import type { OrderLineItem } from "square";
 import { OrderLineItemTaxScope } from "square";
 import { getSquareClient, getSquareLocationId, isSquareConfigured } from "@/lib/square-client";
-import { priceCart, shop, type Fulfillment } from "@/standalone/jm-site/shop/pricing";
+import { cleanSheets, priceCart, shop, type Fulfillment, type SheetLine } from "@/standalone/jm-site/shop/pricing";
+import { getSheet, saveSheet } from "@/lib/gang-sheet-store";
+import type { GangSheetRecord } from "@/lib/gang-sheet";
 
 // ---------------------------------------------------------------------------
 // Shop checkout for the business website (standalone/jm-site, its own Vercel
@@ -74,7 +76,7 @@ export async function POST(req: NextRequest) {
   if (!originAllowed(origin)) return fail("Not allowed.", 403);
   if (limited(req)) return fail("Too many checkout attempts. Wait a few minutes and try again.", 429);
 
-  let body: { items?: unknown; fulfillment?: unknown };
+  let body: { items?: unknown; sheets?: unknown; fulfillment?: unknown };
   try {
     body = await req.json();
   } catch {
@@ -82,14 +84,35 @@ export async function POST(req: NextRequest) {
   }
 
   const fulfillment: Fulfillment = body.fulfillment === "pickup" ? "pickup" : "ship";
-  const priced = priceCart(Array.isArray(body.items) ? body.items : [], fulfillment);
-  if (priced.lines.length === 0) return fail("Your cart is empty or those items aren't available anymore.", 400);
+  // Gang sheets (from the DTF designer): re-read each saved sheet; its size and
+  // number come from the record, only the number of copies from the cart.
+  const records = new Map<string, GangSheetRecord>();
+  const sheets: SheetLine[] = [];
+  for (const s of cleanSheets(Array.isArray(body.sheets) ? (body.sheets as SheetLine[]) : [])) {
+    const rec = await getSheet(s.id);
+    if (!rec || rec.source !== "jm") return fail(`We couldn't find gang sheet ${s.number}. Remove it from your cart and save it again.`, 400);
+    if (rec.status === "failed") return fail(`Gang sheet ${rec.number} couldn't be prepared for print. Remove it and save it again, or text us at 281-344-1772.`, 400);
+    records.set(rec.id, rec);
+    sheets.push({ id: rec.id, number: rec.number, lengthIn: rec.lengthIn, qty: s.qty });
+  }
+  const priced = priceCart(Array.isArray(body.items) ? body.items : [], fulfillment, sheets);
+  if (priced.lines.length === 0 && priced.sheetLines.length === 0) return fail("Your cart is empty or those items aren't available anymore.", 400);
 
   const site = origin.startsWith("http://localhost") || origin.startsWith("https://") ? origin : DEFAULT_SITE;
   const thanks = new URL("/shop/thanks", site);
   thanks.searchParams.set("f", fulfillment);
 
+  const ref = `WEB-${randomUUID().slice(0, 8).toUpperCase()}`;
+  const markSheets = async (squareOrderId?: string) => {
+    for (const l of priced.sheetLines) {
+      const rec = records.get(l.sheet.id)!;
+      rec.checkout = { ref, fulfillment, totalCents: priced.totalCents, at: new Date().toISOString(), copies: l.sheet.qty, squareOrderId };
+      await saveSheet(rec);
+    }
+  };
+
   if (!isSquareConfigured()) {
+    await markSheets();
     thanks.searchParams.set("demo", "1");
     return NextResponse.json({ url: thanks.toString(), demo: true }, { headers });
   }
@@ -100,8 +123,14 @@ export async function POST(req: NextRequest) {
     basePriceMoney: { amount: BigInt(l.unitCents), currency: "USD" },
     note: l.product.slug,
   }));
-
-  const ref = `WEB-${randomUUID().slice(0, 8).toUpperCase()}`;
+  for (const l of priced.sheetLines) {
+    lineItems.push({
+      name: `${l.label} (${l.sheet.number})`,
+      quantity: String(l.sheet.qty),
+      basePriceMoney: { amount: BigInt(l.unitCents), currency: "USD" },
+      note: `Print file: ${req.nextUrl.origin}/gang-sheet/${l.sheet.id}`,
+    });
+  }
   try {
     const client = getSquareClient();
     const response = await client.checkout.paymentLinks.create({
@@ -128,11 +157,12 @@ export async function POST(req: NextRequest) {
         merchantSupportEmail: "purchasing@buyjmmedia.com",
         allowTipping: false,
       },
-      paymentNote: `${ref} · ${fulfillment === "pickup" ? "PICKUP in Rosenberg" : "SHIP"}`,
+      paymentNote: `${ref} · ${fulfillment === "pickup" ? "PICKUP in Rosenberg" : "SHIP"}${priced.sheetLines.length ? ` · DTF ${priced.sheetLines.map((l) => l.sheet.number).join(", ")}` : ""}`,
     });
 
     const url = response.paymentLink?.url;
     if (!url) throw new Error("Square did not return a checkout link");
+    await markSheets(response.paymentLink?.orderId);
     return NextResponse.json({ url, ref }, { headers });
   } catch (err) {
     console.error("shop checkout: Square payment link failed", err);

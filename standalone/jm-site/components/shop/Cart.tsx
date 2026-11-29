@@ -1,13 +1,18 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { cleanCart, money, priceCart, shop, type CartItem, type Fulfillment } from "@/shop/pricing";
+import { cleanCart, cleanSheets, money, priceCart, shop, type CartItem, type Fulfillment, type SheetLine } from "@/shop/pricing";
 
 const CHECKOUT_URL = process.env.NEXT_PUBLIC_SHOP_CHECKOUT_URL || "https://hat-order-site.vercel.app/api/shop/checkout";
 const KEY = "jm-cart-v1";
+const DESIGNER_ORIGIN = new URL(process.env.NEXT_PUBLIC_GANG_SHEET_URL || "https://hat-order-site.vercel.app/gang-sheet").origin;
 
 type CartState = {
   items: CartItem[];
+  sheets: SheetLine[];
+  addSheet: (s: SheetLine) => void;
+  setSheetQty: (id: string, qty: number) => void;
+  removeSheet: (id: string) => void;
   fulfillment: Fulfillment;
   open: boolean;
   count: number;
@@ -29,9 +34,10 @@ export function useCart(): CartState {
 
 export function CartProvider({ children }: { children: React.ReactNode }) {
   const [items, setItems] = useState<CartItem[]>([]);
+  const [sheets, setSheets] = useState<SheetLine[]>([]);
   const [fulfillment, setFulfillment] = useState<Fulfillment>("ship");
   const [open, setOpen] = useState(false);
-  const loaded = useRef(false);
+  const [loaded, setLoaded] = useState(false);
 
   // Restore the cart once on the client; storage can be missing or blocked.
   useEffect(() => {
@@ -40,22 +46,25 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       if (raw) {
         const saved = JSON.parse(raw);
         setItems(cleanCart(saved.items ?? []));
+        setSheets(cleanSheets(saved.sheets ?? []));
         if (saved.fulfillment === "pickup" || saved.fulfillment === "ship") setFulfillment(saved.fulfillment);
       }
     } catch {
       /* start empty */
     }
-    loaded.current = true;
+    setLoaded(true);
   }, []);
 
+  // Save only after the saved cart has been read, so an empty first render
+  // never overwrites it.
   useEffect(() => {
-    if (!loaded.current) return;
+    if (!loaded) return;
     try {
-      localStorage.setItem(KEY, JSON.stringify({ items, fulfillment }));
+      localStorage.setItem(KEY, JSON.stringify({ items, sheets, fulfillment }));
     } catch {
       /* not saved; the cart still works for this visit */
     }
-  }, [items, fulfillment]);
+  }, [loaded, items, sheets, fulfillment]);
 
   const add = useCallback((slug: string, qty: number) => {
     setItems((cur) => cleanCart([...cur, { slug, qty }]));
@@ -65,14 +74,26 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     setItems((cur) => cleanCart(cur.map((i) => (i.slug === slug ? { slug, qty } : i))));
   }, []);
   const remove = useCallback((slug: string) => setItems((cur) => cur.filter((i) => i.slug !== slug)), []);
-  const clear = useCallback(() => setItems([]), []);
+  const clear = useCallback(() => { setItems([]); setSheets([]); }, []);
+  const addSheet = useCallback((sh: SheetLine) => {
+    setSheets((cur) => cleanSheets([...cur.filter((x) => x.id !== sh.id), sh]));
+    setOpen(true);
+  }, []);
+  const setSheetQty = useCallback((id: string, qty: number) => {
+    setSheets((cur) => cleanSheets(cur.map((x) => (x.id === id ? { ...x, qty } : x))));
+  }, []);
+  const removeSheet = useCallback((id: string) => setSheets((cur) => cur.filter((x) => x.id !== id)), []);
 
   const value = useMemo<CartState>(
     () => ({
       items,
+      sheets,
+      addSheet,
+      setSheetQty,
+      removeSheet,
       fulfillment,
       open,
-      count: items.reduce((n, i) => n + i.qty, 0),
+      count: items.reduce((n, i) => n + i.qty, 0) + sheets.reduce((n, x) => n + x.qty, 0),
       add,
       setQty,
       remove,
@@ -80,7 +101,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       setOpen,
       clear,
     }),
-    [items, fulfillment, open, add, setQty, remove, clear]
+    [items, sheets, fulfillment, open, add, setQty, remove, clear, addSheet, setSheetQty, removeSheet]
   );
 
   return (
@@ -105,11 +126,11 @@ export function CartButton() {
 }
 
 function CartDrawer() {
-  const { items, fulfillment, setFulfillment, open, setOpen, setQty, remove } = useCart();
+  const { items, sheets, setSheetQty, removeSheet, fulfillment, setFulfillment, open, setOpen, setQty, remove } = useCart();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const panel = useRef<HTMLDivElement>(null);
-  const priced = priceCart(items, fulfillment);
+  const priced = priceCart(items, fulfillment, sheets);
 
   useEffect(() => {
     if (!open) return;
@@ -132,7 +153,7 @@ function CartDrawer() {
       const res = await fetch(CHECKOUT_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ items, fulfillment }),
+        body: JSON.stringify({ items, sheets, fulfillment }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.url) throw new Error(data.error || "Checkout isn't available right now.");
@@ -156,7 +177,7 @@ function CartDrawer() {
           </button>
         </div>
 
-        {priced.lines.length === 0 ? (
+        {priced.lines.length === 0 && priced.sheetLines.length === 0 ? (
           <div className="drawer-empty">
             <p>Your cart is empty.</p>
             <a className="btn btn-red" href="/shop" onClick={() => setOpen(false)}>
@@ -184,6 +205,30 @@ function CartDrawer() {
                   <strong>{money(lineCents)}</strong>
                 </li>
               ))}
+              {priced.sheetLines.map(({ sheet, label, lineCents }) => (
+                <li key={sheet.id}>
+                  <span className="cart-sheet-thumb">
+                    <img
+                      src={`${DESIGNER_ORIGIN}/api/gang-sheet/${sheet.id}/file?kind=preview`}
+                      alt=""
+                      width={72}
+                      height={90}
+                      onError={(e) => { (e.currentTarget as HTMLImageElement).style.visibility = "hidden"; }}
+                    />
+                  </span>
+                  <div className="cart-line-main">
+                    <span className="cart-line-name">{label}</span>
+                    <span className="muted">{sheet.number} · print file saved</span>
+                    <div className="cart-line-row">
+                      <Stepper value={sheet.qty} onChange={(q) => setSheetQty(sheet.id, q)} label={label} max={shop.dtf.maxCopies} />
+                      <button className="link-btn" onClick={() => removeSheet(sheet.id)}>
+                        Remove
+                      </button>
+                    </div>
+                  </div>
+                  <strong>{money(lineCents)}</strong>
+                </li>
+              ))}
             </ul>
 
             <fieldset className="fulfil">
@@ -194,7 +239,7 @@ function CartDrawer() {
                   <b>Ship it</b>
                   <small>{shop.shipping.note}</small>
                 </span>
-                <em>{money(priceCart(items, "ship").shippingCents)}</em>
+                <em>{money(priceCart(items, "ship", sheets).shippingCents)}</em>
               </label>
               <label className={fulfillment === "pickup" ? "on" : ""}>
                 <input type="radio" name="fulfil" checked={fulfillment === "pickup"} onChange={() => setFulfillment("pickup")} />
@@ -241,14 +286,14 @@ function CartDrawer() {
   );
 }
 
-export function Stepper({ value, onChange, label }: { value: number; onChange: (n: number) => void; label: string }) {
+export function Stepper({ value, onChange, label, max = shop.maxPerItem }: { value: number; onChange: (n: number) => void; label: string; max?: number }) {
   return (
     <div className="stepper" role="group" aria-label={`Quantity for ${label}`}>
       <button type="button" onClick={() => onChange(value - 1)} disabled={value <= 1} aria-label="One less">
         −
       </button>
       <span aria-live="polite">{value}</span>
-      <button type="button" onClick={() => onChange(value + 1)} disabled={value >= shop.maxPerItem} aria-label="One more">
+      <button type="button" onClick={() => onChange(value + 1)} disabled={value >= max} aria-label="One more">
         +
       </button>
     </div>

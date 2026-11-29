@@ -1,10 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { useCart } from "@/components/shop/Cart";
 
 // Opens the gang sheet designer (hosted on the hat ordering site, which stores
 // uploads and renders the 300 dpi print file) full-screen over this page. The
-// designer posts back "close" or "checkout" (with the Square checkout URL).
+// designer posts back "close", "checkout" (with the Square checkout URL) or
+// "add-to-cart" (a saved sheet: id, number, size, copies), which goes into this
+// site's cart; the checkout endpoint re-reads the saved sheet by id.
 // /dtf-transfers#build or #upload opens it directly, and Back closes it.
 
 const DESIGNER_URL = process.env.NEXT_PUBLIC_GANG_SHEET_URL || "https://hat-order-site.vercel.app/gang-sheet";
@@ -18,6 +21,7 @@ export function DtfDesignerProvider({ children }: { children: React.ReactNode })
   const [mode, setMode] = useState<Mode | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [origin, setOrigin] = useState("");
+  const { addSheet } = useCart();
 
   const open = useCallback((m: Mode) => {
     setLoaded(false);
@@ -51,6 +55,11 @@ export function DtfDesignerProvider({ children }: { children: React.ReactNode })
     const onMessage = (e: MessageEvent) => {
       if (e.origin !== DESIGNER_ORIGIN || !e.data || typeof e.data !== "object") return;
       if (e.data.type === "jm-gs-close") close();
+      if (e.data.type === "jm-gs-add-to-cart" && e.data.sheet && typeof e.data.sheet === "object") {
+        const s = e.data.sheet;
+        addSheet({ id: String(s.id), number: String(s.number), lengthIn: Number(s.lengthIn), qty: Number(s.qty) || 1 });
+        close();
+      }
       const url = e.data.url;
       if (e.data.type === "jm-gs-checkout" && typeof url === "string" && (/^https:\/\//.test(url) || url.startsWith(`${window.location.origin}/`))) {
         window.location.href = url;
@@ -58,7 +67,7 @@ export function DtfDesignerProvider({ children }: { children: React.ReactNode })
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [close]);
+  }, [close, addSheet]);
 
   useEffect(() => {
     if (!mode) return;

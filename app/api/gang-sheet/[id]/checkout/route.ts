@@ -79,6 +79,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     });
     const url = response.paymentLink?.url;
     if (!url) throw new Error("Square did not return a checkout link");
+    rec.checkout = { ...rec.checkout!, squareOrderId: response.paymentLink?.orderId };
+    await saveSheet(rec);
     return NextResponse.json({ url, ref });
   } catch (err) {
     console.error("gang sheet checkout: Square payment link failed", err);

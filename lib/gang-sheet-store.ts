@@ -31,6 +31,23 @@ export async function getSheet(id: string): Promise<GangSheetRecord | null> {
   return res.ok ? ((await res.json()) as GangSheetRecord) : null;
 }
 
+/** Newest saved sheets first (admin list). Reads at most `limit` records. */
+export async function listSheets(limit = 80): Promise<GangSheetRecord[]> {
+  if (!isPersistent()) return [...memory.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, limit);
+  const all: { pathname: string; uploadedAt: Date }[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await list({ prefix, cursor, limit: 1000 });
+    all.push(...page.blobs);
+    cursor = page.hasMore ? page.cursor : undefined;
+  } while (cursor && all.length < 5000);
+  // A record is rewritten when it renders or checks out, so sort by the id's
+  // record date after loading; uploadedAt narrows to the recent ones first.
+  const recent = all.sort((a, b) => +b.uploadedAt - +a.uploadedAt).slice(0, limit);
+  const recs = await Promise.all(recent.map((b) => getSheet(b.pathname.slice(prefix.length).replace(/\.json$/, ""))));
+  return recs.filter((r): r is GangSheetRecord => !!r).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
 /** Download a private blob (customer uploads, renders). */
 export async function fetchPrivateBlob(url: string): Promise<Response> {
   return fetch(url, { cache: "no-store", headers: { Authorization: `Bearer ${process.env.BLOB_READ_WRITE_TOKEN}` } });

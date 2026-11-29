@@ -260,9 +260,9 @@ export default function GangSheetBuilder({ embed = false, initialMode = "build",
   const home = embed ? site || "/" : SHOPIFY_STORE;
 
   return (
-    <div className="min-h-screen bg-[#eceef2] text-admin-ink">
+    <div className={`min-h-screen bg-[#eceef2] text-admin-ink ${mode === "build" ? "flex flex-col lg:h-screen lg:min-h-0 lg:overflow-hidden" : ""}`}>
       <header className="bg-[#1d2b4f] text-white">
-        <div className="mx-auto max-w-[1400px] px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className={`${mode === "build" ? "" : "mx-auto max-w-[1400px]"} px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3`}>
           <div>
             <a href={home} target={embed ? "_top" : undefined} className="text-xs font-semibold tracking-wide text-white/65 hover:text-white">JM Digital Media</a>
             <h1 className="text-xl sm:text-2xl font-extrabold leading-tight">DTF Gang Sheet Designer</h1>
@@ -301,7 +301,6 @@ export default function GangSheetBuilder({ embed = false, initialMode = "build",
 
 // ===========================================================================
 // Build mode
-type PanelTab = "designs" | "selected" | "layers" | "checkout";
 function IconBtn({ label, onClick, disabled, children }: { label: string; onClick: () => void; disabled?: boolean; children: React.ReactNode }) {
   return (
     <button className="gs-btn h-9 w-9 !px-0 grid place-items-center" onClick={onClick} disabled={disabled} aria-label={label} title={label}>
@@ -325,7 +324,12 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
   const [zoom, setZoom] = useState(1);
   const [message, setMessage] = useState<string | null>(null);
   const [advanced, setAdvancedState] = useState(false);
-  const [tab, setTab] = useState<PanelTab>("designs");
+  const [drawer, setDrawer] = useState<"designs" | "layers">("designs");
+  const [sheetQty, setSheetQty] = useState(1);
+  const [cartBusy, setCartBusy] = useState(false);
+  const [cartError, setCartError] = useState<string | null>(null);
+  const [cartAdded, setCartAdded] = useState<string | null>(null);
+  const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [openAssets, setOpenAssets] = useState<Set<string>>(new Set()); // design cards pinned open (tap on touch screens)
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -406,14 +410,12 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
     if (additive) next = selSet.has(it.id) ? selectedIds.filter((id) => !unit.includes(id)) : [...selectedIds, ...unit];
     else next = selSet.has(it.id) ? selectedIds : unit;
     setSelectedIds(next);
-    if (next.length) setTab((t) => (t === "designs" ? "selected" : t));
     return next;
   };
   const marqueeSelect = (ids: string[], additive: boolean) => {
     const full = expand(ids);
     const next = additive ? [...new Set([...selectedIds, ...full])] : full;
     setSelectedIds(next);
-    if (next.length) setTab((t) => (t === "designs" ? "selected" : t));
   };
   const patch = (map: Map<string, Partial<SheetItem>>) => setItems((all) => all.map((it) => (map.has(it.id) ? { ...it, ...map.get(it.id) } : it)));
 
@@ -692,35 +694,78 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
     { kind: "vmiddle", label: "Center down", icon: <path d="M3 12h18M7 6h4v12H7zM13 8h4v8h-4z" /> },
     { kind: "bottom", label: "Align bottom", icon: <path d="M3 20h18M7 6h4v10H7zM13 10h4v6h-4z" /> },
   ];
-  const panel: PanelTab = (tab === "selected" && !selItems.length) || (tab === "layers" && !advanced) ? "designs" : tab;
   const alignTarget = selUnits.length === 1 ? "the sheet" : "each other";
 
+  async function submitSheet(quantity: number, customer: { name: string; email: string; notes: string }) {
+            const usedIds = new Set(items.map((i) => i.assetId));
+            const res = await fetch("/api/gang-sheet/submit", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                mode: "build", source: config.embed ? "jm" : "shopify", lengthIn: size.lengthIn, quantity, customer, items,
+                assets: assets.filter((a) => usedIds.has(a.id)).map(({ id, name, url, contentType, pxW, pxH, isVector, hasTransparency }) => ({ id, name, url, contentType, pxW, pxH, isVector, hasTransparency })),
+              }),
+            });
+            return res;
+  }
+
+  async function addToCart() {
+    setCartBusy(true);
+    setCartError(null);
+    try {
+      const res = await submitSheet(sheetQty, { name: "", email: "", notes: "" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Something went wrong.");
+      sendToCart(config, data, sheetQty);
+      setCartAdded(data.number);
+    } catch (e) {
+      setCartError(e instanceof Error ? e.message : "Something went wrong.");
+    } finally {
+      setCartBusy(false);
+    }
+  }
+
+  const canOrder = items.length > 0 && blocking.length === 0 && !uploading && !failedUpload && used <= MAX_LENGTH_IN;
+  const orderReason = !items.length ? "Add a design to the sheet." : uploading ? "Waiting for uploads to finish…" : failedUpload ? "A design failed to upload. Remove it and upload again." : blocking[0]?.message;
+  const railBtn = (on: boolean) => `flex h-12 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl text-[10px] font-bold lg:w-12 lg:flex-none ${on ? "bg-[#1d2b4f] text-white" : "text-admin-ink/65 hover:bg-admin-ink/5"}`;
+  const sectionTitle = "text-xs font-extrabold uppercase tracking-wide text-admin-ink/60";
+
   return (
-    <main className="mx-auto max-w-[1400px] px-4 sm:px-6 py-5 grid gap-5 lg:grid-cols-[380px_minmax(0,1fr)]">
-      {/* ------------------------------------------------ left panel */}
-      <section className="min-w-0 lg:sticky lg:top-3 lg:self-start lg:max-h-[calc(100vh-24px)] lg:overflow-y-auto lg:pr-1">
-        <div className="sticky top-0 z-10 mb-3 grid grid-flow-col auto-cols-fr gap-1 rounded-xl border border-admin-ink/10 bg-white p-1 shadow-sm text-xs font-bold" role="tablist" aria-label="Designer panels">
-          {(([
-            ["designs", `Designs${assets.length ? ` (${assets.length})` : ""}`],
-            ["selected", `Selected${selItems.length ? ` (${selItems.length})` : ""}`],
-            ...(advanced ? [["layers", "Layers"]] : []),
-            ["checkout", `Check out · ${money(size.price)}`],
-          ]) as [PanelTab, string][]).map(([k, label]) => (
-            <button
-              key={k}
-              role="tab"
-              aria-selected={panel === k}
-              disabled={k === "selected" && !selItems.length}
-              onClick={() => setTab(k)}
-              className={`rounded-lg px-2 py-2 leading-tight disabled:opacity-40 ${panel === k ? (k === "checkout" ? "bg-[#d42a32] text-white" : "bg-[#1d2b4f] text-white") : "text-admin-ink/70 hover:bg-admin-ink/5"}`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-        <div className="space-y-4">
-          {panel === "designs" && (
-          <Card title="Your designs">
+    <div className="flex flex-col lg:min-h-0 lg:flex-1">
+      <div className="grid flex-1 lg:min-h-0 lg:grid-cols-[64px_320px_minmax(0,1fr)_300px]">
+        {/* ------------------------------------------------ icon rail */}
+        <nav aria-label="Panels" className="flex gap-1 border-b border-admin-ink/10 bg-white p-2 lg:flex-col lg:items-center lg:border-b-0 lg:border-r lg:py-3">
+          <button onClick={() => setDrawer("designs")} aria-pressed={drawer === "designs"} className={railBtn(drawer === "designs")}>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></svg>
+            Designs
+          </button>
+          <button onClick={() => setDrawer("layers")} aria-pressed={drawer === "layers"} className={railBtn(drawer === "layers")}>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden="true"><path d="M12 3l9 5-9 5-9-5 9-5z" /><path d="M3 13l9 5 9-5" /></svg>
+            Layers
+          </button>
+        </nav>
+
+        {/* ------------------------------------------------ designs / layers drawer */}
+        <aside className="min-w-0 border-b border-admin-ink/10 bg-white p-4 lg:overflow-y-auto lg:border-b-0 lg:border-r">
+          {drawer === "layers" ? (
+            items.length ? (
+            <LayersPanel
+            bare
+            items={items}
+            assetsById={assetsById}
+            selected={selSet}
+            onPick={(ids, additive) => setSelectedIds(additive ? [...new Set([...selectedIds, ...ids])].filter((id) => !(selSet.has(id) && ids.every((x) => selSet.has(x)))) : ids)}
+            onSelectAll={() => setSelectedIds(items.map((i) => i.id))}
+            onGroup={group}
+            onUngroup={ungroup}
+            canGroup={selUnits.length > 1}
+            canUngroup={selGrouped}
+          />
+            ) : (
+              <Card bare title="Layers"><p className="text-sm text-admin-ink/60">Add designs to the sheet to see them here.</p></Card>
+            )
+          ) : (
+          <Card title="Your designs" bare>
             <div
               onDragOver={(e) => e.preventDefault()}
               onDrop={(e) => { e.preventDefault(); onFiles(e.dataTransfer.files); }}
@@ -757,7 +802,7 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
                           </span>
                           <span className="min-w-0 flex-1">
                             <span className="block truncate text-sm font-semibold">{a.name}</span>
-                            <span className="flex items-center gap-1.5 text-[11px] text-admin-ink/60">
+                            <span className="flex items-center gap-1.5 overflow-hidden whitespace-nowrap text-[11px] text-admin-ink/60">
                               {w > 0 ? `${w}" × ${round3((w * a.pxH) / a.pxW)}"` : "Set a width"}
                               {a.status === "uploading" && <span className="font-semibold text-blue-700">Uploading {Math.round(a.progress)}%</span>}
                               {a.status === "error" && <span className="font-semibold text-red-700">Upload failed</span>}
@@ -811,8 +856,71 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
             {assets.length > 0 && <p className="mt-2 text-[11px] text-admin-ink/50">Hover a design (or tap its name) for width and print details.</p>}
           </Card>
           )}
-          {panel === "selected" && selItems.length > 0 && (
-          <Card title={sel ? "Selected design" : `${selItems.length} designs selected${selUnits.length === 1 && selGrouped ? " (group)" : ""}`}>
+        </aside>
+
+        {/* ------------------------------------------------ sheet */}
+        <section className="flex min-w-0 flex-col lg:min-h-0">
+          <div className="flex flex-wrap items-center gap-2 px-3 py-3 text-sm sm:px-5">
+            <button className="gs-btn px-2.5" onClick={undo} disabled={!past.length} aria-label="Undo" title="Undo (Ctrl/⌘+Z)">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" /></svg>
+            </button>
+            <button className="gs-btn px-2.5" onClick={redo} disabled={!future.length} aria-label="Redo" title="Redo (Shift+Ctrl/⌘+Z)">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m15 14 5-5-5-5" /><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13" /></svg>
+            </button>
+            <span className="ml-1 text-admin-ink/65">{items.length} design{items.length === 1 ? "" : "s"} · {fmtIn(used)} of {size.lengthIn}&quot; used</span>
+            <div className="ml-auto flex flex-wrap items-center gap-2">
+              <div className="flex rounded-lg bg-admin-ink/5 p-0.5 text-xs font-semibold" role="group" aria-label="Controls">
+                {([false, true] as const).map((v) => (
+                  <button key={String(v)} onClick={() => setAdvanced(v)} aria-pressed={advanced === v} className={`rounded-md px-2.5 py-1.5 ${advanced === v ? "bg-white text-admin-ink shadow-sm" : "text-admin-ink/60"}`}>
+                    {v ? "Advanced" : "Simple"}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-0.5 rounded-lg border border-admin-ink/15 bg-white p-0.5">
+                <button className="h-8 w-8 rounded-md text-lg leading-none hover:bg-admin-ink/5" onClick={() => setZoom((z) => Math.max(0.5, z - 0.25))} aria-label="Zoom out">−</button>
+                <button className="h-8 w-12 rounded-md text-center tabular-nums hover:bg-admin-ink/5" onClick={() => setZoom(1)} title="Reset zoom">{Math.round(zoom * 100)}%</button>
+                <button className="h-8 w-8 rounded-md text-lg leading-none hover:bg-admin-ink/5" onClick={() => setZoom((z) => Math.min(4, z + 0.25))} aria-label="Zoom in">+</button>
+                <button className="h-8 rounded-md border-l border-admin-ink/10 px-2.5 text-xs font-bold text-[#1d2b4f] hover:bg-admin-ink/5 disabled:opacity-40" onClick={() => setZoom(1)} disabled={zoom === 1} title="Reset zoom to fit the sheet width">Reset</button>
+              </div>
+            </div>
+          </div>
+          {(message || (gap < TIGHT_GAP_IN && items.length > 1)) && (
+            <div className="space-y-2 px-3 pb-2 sm:px-5">
+              {message && (
+                <p className="flex items-center justify-between gap-2 rounded-lg bg-blue-50 px-2.5 py-1.5 text-xs text-blue-900" role="status">
+                  {message}
+                  <button onClick={() => setMessage(null)} className="font-bold" aria-label="Dismiss">×</button>
+                </p>
+              )}
+              {gap < TIGHT_GAP_IN && items.length > 1 && (
+                <p className="rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs text-amber-900">Spacing under {TIGHT_GAP_IN}&quot; is tight. Check that designs don&apos;t touch and have room to be cut apart.</p>
+              )}
+            </div>
+          )}
+          <div className="flex-1 px-3 pb-3 sm:px-5 lg:min-h-0">
+            <SheetCanvas
+          lengthIn={autoSize ? Math.max(size.lengthIn, used) : size.lengthIn}
+          sheetLen={size.lengthIn}
+          zoom={zoom}
+          items={items}
+          assetsById={assetsById}
+          selected={selSet}
+          showGroups={advanced}
+          onPressItem={pressItem}
+          onMarquee={marqueeSelect}
+          onClear={() => setSelectedIds([])}
+          onPatch={patch}
+          onBegin={snapshot}
+          issueFor={itemIssue}
+          bg={bg}
+        />
+          </div>
+        </section>
+
+        {/* ------------------------------------------------ settings */}
+        <aside className="min-w-0 space-y-5 border-t border-admin-ink/10 bg-white p-4 text-sm lg:overflow-y-auto lg:border-l lg:border-t-0">
+          {selItems.length > 0 ? (
+          <Card bare title={sel ? "Selected design" : `${selItems.length} designs selected${selUnits.length === 1 && selGrouped ? " (group)" : ""}`}>
             {sel && selAsset ? (
               <>
                 <p className="text-sm font-semibold truncate">{selAsset.name}{sel.groupId ? " · in a group" : ""}</p>
@@ -841,123 +949,52 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
               Shift-click or drag a box to select more. Arrow keys nudge ⅛&quot; (Shift = 1&quot;). Ctrl/⌘+Z undoes{advanced ? "; Ctrl/⌘+G groups." : "."}
             </p>
           </Card>
+          ) : (
+            <div className="rounded-xl bg-admin-bg/70 px-3 py-3 text-sm text-admin-ink/70">
+              <p className="font-semibold text-admin-ink">Nothing selected</p>
+              <p className="mt-0.5 text-xs">Click a design on the sheet to size, rotate or align it. Shift-click or drag a box to pick several.</p>
+            </div>
           )}
-          {panel === "layers" && (
-            items.length ? (
-          <LayersPanel
-            items={items}
-            assetsById={assetsById}
-            selected={selSet}
-            onPick={(ids, additive) => setSelectedIds(additive ? [...new Set([...selectedIds, ...ids])].filter((id) => !(selSet.has(id) && ids.every((x) => selSet.has(x)))) : ids)}
-            onSelectAll={() => setSelectedIds(items.map((i) => i.id))}
-            onGroup={group}
-            onUngroup={ungroup}
-            canGroup={selUnits.length > 1}
-            canUngroup={selGrouped}
-          />
-            ) : (
-              <Card title="Layers"><p className="text-sm text-admin-ink/60">Add designs to the sheet to see them here.</p></Card>
-            )
-          )}
-          {panel === "checkout" && (
-        <Checkout
-          step={0}
-          config={config}
-          size={size}
-          issues={issues}
-          disabled={!items.length || blocking.length > 0 || uploading || failedUpload || used > MAX_LENGTH_IN}
-          disabledReason={!items.length ? "Add a design to the sheet." : uploading ? "Waiting for uploads to finish…" : failedUpload ? "A design failed to upload. Remove it and upload again." : blocking[0]?.message}
-          message={message}
-          submit={async (quantity, customer) => {
-            const usedIds = new Set(items.map((i) => i.assetId));
-            const res = await fetch("/api/gang-sheet/submit", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                mode: "build", source: config.embed ? "jm" : "shopify", lengthIn: size.lengthIn, quantity, customer, items,
-                assets: assets.filter((a) => usedIds.has(a.id)).map(({ id, name, url, contentType, pxW, pxH, isVector, hasTransparency }) => ({ id, name, url, contentType, pxW, pxH, isVector, hasTransparency })),
-              }),
-            });
-            return res;
-          }}
-        />
-          )}
-        </div>
-      </section>
 
-      {/* ------------------------------------------------ sheet canvas */}
-      <section className="min-w-0">
-        <div className="sticky top-0 z-20 mb-2 space-y-3 rounded-xl border border-admin-ink/10 bg-white p-3 shadow-sm text-sm">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <label className="flex items-center gap-2 font-semibold">
-              <span className="sr-only">Sheet size</span>
-              <select
-                value={autoSize ? "auto" : String(size.lengthIn)}
-                onChange={(e) => { if (e.target.value === "auto") setAutoSize(true); else { setAutoSize(false); setManualLen(Number(e.target.value)); } }}
-                className="gs-input !mt-0 !w-auto font-semibold"
-              >
-                <option value="auto">Auto size: {size.label} · {money(size.price)}</option>
-                {sizes.map((s) => <option key={s.lengthIn} value={s.lengthIn}>{s.label} · {money(s.price)}</option>)}
-              </select>
-            </label>
-            <span className="text-admin-ink/60">{items.length} design{items.length === 1 ? "" : "s"} · {fmtIn(used)} of {size.lengthIn}&quot; used</span>
-            <div className="ml-auto flex flex-wrap items-center gap-1">
-              <div className="mr-2 flex rounded-lg bg-admin-ink/5 p-0.5 text-xs font-semibold" role="group" aria-label="Controls">
-                {([false, true] as const).map((v) => (
-                  <button key={String(v)} onClick={() => setAdvanced(v)} aria-pressed={advanced === v} className={`rounded-md px-2.5 py-1.5 ${advanced === v ? "bg-white text-admin-ink shadow-sm" : "text-admin-ink/60"}`}>
-                    {v ? "Advanced" : "Simple"}
-                  </button>
-                ))}
+          <section className="space-y-2 border-t border-admin-ink/10 pt-4">
+            <h3 className={sectionTitle}>Align {selItems.length ? `to ${alignTarget}` : ""}</h3>
+            <div className="grid grid-cols-6 gap-1">
+              {alignButtons.map((b) => (
+                <IconBtn key={b.kind} label={b.label} onClick={() => align(b.kind)} disabled={!selItems.length}>{b.icon}</IconBtn>
+              ))}
+            </div>
+            {advanced && (
+              <div className="flex flex-wrap gap-1">
+                <IconBtn label="Space evenly across" onClick={() => distribute("x")} disabled={selUnits.length < 3}><path d="M4 4v16M20 4v16M9 8h2v8H9zM13 8h2v8h-2z" /></IconBtn>
+                <IconBtn label="Space evenly down" onClick={() => distribute("y")} disabled={selUnits.length < 3}><path d="M4 4h16M4 20h16M8 9h8v2H8zM8 13h8v2H8z" /></IconBtn>
+                <button className="gs-btn" onClick={group} disabled={selUnits.length < 2} title="Group (Ctrl/⌘+G)">Group</button>
+                <button className="gs-btn" onClick={ungroup} disabled={!selGrouped} title="Ungroup (Shift+Ctrl/⌘+G)">Ungroup</button>
+                <button className="gs-btn" onClick={() => setSelectedIds(items.map((i) => i.id))} disabled={!items.length}>Select all</button>
               </div>
-              <button className="gs-btn px-2.5" onClick={undo} disabled={!past.length} aria-label="Undo" title="Undo (Ctrl/⌘+Z)">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" /></svg>
-              </button>
-              <button className="gs-btn px-2.5" onClick={redo} disabled={!future.length} aria-label="Redo" title="Redo (Shift+Ctrl/⌘+Z)">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m15 14 5-5-5-5" /><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13" /></svg>
-              </button>
-              <span className="mx-1 h-6 w-px bg-admin-ink/15" aria-hidden="true" />
-              <button className="gs-btn px-2.5" onClick={() => setZoom((z) => Math.max(0.5, z - 0.25))} aria-label="Zoom out">−</button>
-              <button className="w-12 rounded text-center tabular-nums hover:bg-admin-ink/5" onClick={() => setZoom(1)} title="Reset zoom">{Math.round(zoom * 100)}%</button>
-              <button className="gs-btn px-2.5" onClick={() => setZoom((z) => Math.min(4, z + 0.25))} aria-label="Zoom in">+</button>
-              <button className="gs-btn px-2.5 text-xs font-semibold" onClick={() => setZoom(1)} disabled={zoom === 1} title="Reset zoom to fit the sheet width">Reset</button>
-            </div>
-          </div>
+            )}
+          </section>
 
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-            <button onClick={() => arrange()} disabled={!items.length} className="gs-btn-primary" title="Re-pack every design (groups stay together) with the spacing below">Auto-arrange</button>
-            <div className="flex items-center gap-1">
-              <button
-                onClick={() => fillAsset && fillSheet(fillAsset, size)}
-                disabled={!fillAsset}
-                className="gs-btn"
-                title={fillAsset ? `Fill the ${size.label} sheet with ${fillAsset.name}` : "Select a design on the sheet to fill with it"}
-              >
-                Fill sheet
-              </button>
-              {nextSize && (
-                <button
-                  onClick={() => fillAsset && fillSheet(fillAsset, nextSize)}
-                  disabled={!fillAsset}
-                  className="gs-btn"
-                  title={fillAsset ? `Move up to ${nextSize.label} (${money(nextSize.price)}) and fill it with ${fillAsset.name}` : "Select a design on the sheet to fill with it"}
-                >
-                  Fill next size ↑
-                </button>
-              )}
+          <section className="space-y-3 border-t border-admin-ink/10 pt-4">
+            <h3 className={sectionTitle}>Arrange</h3>
+            <button onClick={() => arrange()} disabled={!items.length} className="gs-btn-primary w-full" title="Re-pack every design (groups stay together) with the spacing below">Auto-arrange</button>
+            <div className="grid grid-cols-2 gap-2">
+              <button onClick={() => fillAsset && fillSheet(fillAsset, size)} disabled={!fillAsset} className="gs-btn" title={fillAsset ? `Fill the ${size.label} sheet with ${fillAsset.name}` : "Select a design on the sheet to fill with it"}>Fill {size.label.replace(" in", "")}</button>
+              <button onClick={() => fillAsset && nextSize && fillSheet(fillAsset, nextSize)} disabled={!fillAsset || !nextSize} className="gs-btn" title={fillAsset && nextSize ? `Move up to ${nextSize.label} (${money(nextSize.price)}) and fill it with ${fillAsset.name}` : "Select a design on the sheet to fill with it"}>{nextSize ? `Fill ${nextSize.label.replace(" in", "")} ↑` : "Largest size"}</button>
             </div>
-            <label className="flex min-w-[220px] flex-1 items-center gap-2">
-              <span className="whitespace-nowrap font-semibold">Scale all</span>
+            {!fillAsset && assets.length > 1 && <p className="text-[11px] text-admin-ink/55">Select a design to fill the sheet with it.</p>}
+            <label className="flex items-center gap-2">
+              <span className="w-16 font-semibold">Scale all</span>
               <input
                 type="range" min={25} max={300} step={1} value={scalePct} disabled={!items.length}
                 onChange={(e) => scaleAll(Number(e.target.value))}
                 onPointerUp={endScale} onKeyUp={endScale} onBlur={endScale} onTouchEnd={endScale}
-                className="flex-1 accent-[#d42a32]"
+                className="min-w-0 flex-1 accent-[#d42a32]"
                 aria-label="Scale all designs"
               />
-              <span className="w-12 text-right tabular-nums text-admin-ink/70">{scalePct}%</span>
+              <span className="w-11 text-right tabular-nums text-admin-ink/70">{scalePct}%</span>
             </label>
             <label className="flex items-center gap-2">
-              <span className="font-semibold">Spacing</span>
+              <span className="w-16 font-semibold">Spacing</span>
               <input
                 type="number" inputMode="decimal" min={0} step={0.0625} value={gap}
                 onChange={(e) => { const g = Math.max(0, Number(e.target.value) || 0); setGap(g); if (items.length) arrange(g); }}
@@ -965,72 +1002,83 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
                 aria-label="Spacing between designs, in inches"
               />
               <span className="text-admin-ink/60">in</span>
+              <button onClick={() => { commit([]); setSelectedIds([]); }} disabled={!items.length} className="gs-btn ml-auto text-red-700">Clear</button>
             </label>
-            <button onClick={() => { commit([]); setSelectedIds([]); }} disabled={!items.length} className="gs-btn text-red-700">Clear</button>
-          </div>
+          </section>
 
-          <div className="flex flex-wrap items-center gap-2 border-t border-admin-ink/10 pt-2">
-            <span className="mr-1 font-semibold">Align</span>
-            <div className="flex gap-1">
-              {alignButtons.map((b) => (
-                <IconBtn key={b.kind} label={`${b.label}${selItems.length ? ` (to ${alignTarget})` : ""}`} onClick={() => align(b.kind)} disabled={!selItems.length}>{b.icon}</IconBtn>
-              ))}
-            </div>
-            {advanced && (
-              <>
-                <span className="mx-1 h-6 w-px bg-admin-ink/15" aria-hidden="true" />
-                <IconBtn label="Space evenly across" onClick={() => distribute("x")} disabled={selUnits.length < 3}><path d="M4 4v16M20 4v16M9 8h2v8H9zM13 8h2v8h-2z" /></IconBtn>
-                <IconBtn label="Space evenly down" onClick={() => distribute("y")} disabled={selUnits.length < 3}><path d="M4 4h16M4 20h16M8 9h8v2H8zM8 13h8v2H8z" /></IconBtn>
-                <span className="mx-1 h-6 w-px bg-admin-ink/15" aria-hidden="true" />
-                <button className="gs-btn" onClick={group} disabled={selUnits.length < 2} title="Group (Ctrl/⌘+G)">Group</button>
-                <button className="gs-btn" onClick={ungroup} disabled={!selGrouped} title="Ungroup (Shift+Ctrl/⌘+G)">Ungroup</button>
-                <button className="gs-btn" onClick={() => setSelectedIds(items.map((i) => i.id))} disabled={!items.length}>Select all</button>
-              </>
-            )}
-            <span className="ml-auto text-xs text-admin-ink/60">
-              {selItems.length ? `Aligns to ${alignTarget}.` : "Select a design to align it. Shift-click or drag a box to pick several."}
-            </span>
-          </div>
-
-          {message && (
-            <p className="flex items-center justify-between gap-2 rounded-lg bg-blue-50 px-2.5 py-1.5 text-xs text-blue-900" role="status">
-              {message}
-              <button onClick={() => setMessage(null)} className="font-bold" aria-label="Dismiss">×</button>
-            </p>
-          )}
-          {gap < TIGHT_GAP_IN && items.length > 1 && (
-            <p className="rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs text-amber-900">Spacing under {TIGHT_GAP_IN}&quot; is tight. Check that designs don&apos;t touch and have room to be cut apart.</p>
-          )}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-admin-ink/10 pt-2">
+          <section className="space-y-3 border-t border-admin-ink/10 pt-4">
+            <h3 className={sectionTitle}>Sheet</h3>
+            <label className="block text-xs text-admin-ink/70">Size
+              <select
+                value={autoSize ? "auto" : String(size.lengthIn)}
+                onChange={(e) => { if (e.target.value === "auto") setAutoSize(true); else { setAutoSize(false); setManualLen(Number(e.target.value)); } }}
+                className="gs-input font-semibold"
+              >
+                <option value="auto">Auto size: {size.label} · {money(size.price)}</option>
+                {sizes.map((s) => <option key={s.lengthIn} value={s.lengthIn}>{s.label} · {money(s.price)}</option>)}
+              </select>
+            </label>
             <BackgroundPicker value={bg} onChange={setBg} />
-            <span className="text-xs text-admin-ink/60">Moved something? Press Auto-arrange to tidy the sheet.</span>
+            <p className="text-[11px] text-admin-ink/55">Switch to black or a shirt color to catch stray white edges before you print.</p>
+          </section>
+        </aside>
+      </div>
+
+      {/* ------------------------------------------------ order bar */}
+      <div className="sticky bottom-0 z-30 border-t border-admin-ink/10 bg-white px-4 py-3 sm:px-6">
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+          <div className="min-w-0">
+            <p className="font-extrabold">{size.label} sheet</p>
+            <p className={`text-xs ${canOrder ? "text-admin-ink/60" : "text-red-700"}`}>
+              {canOrder ? `${items.length} design${items.length === 1 ? "" : "s"}${issues.some((i) => i.level === "warn") ? " · check the warnings on the sheet" : " · ready to print"}` : orderReason}
+            </p>
+          </div>
+          <div className="flex w-full flex-wrap items-center gap-2 sm:ml-auto sm:w-auto">
+            <div className="flex items-center gap-1" role="group" aria-label="Copies of this sheet">
+              <span className="mr-1 text-xs font-semibold text-admin-ink/70">Sheets</span>
+              <button className="gs-btn h-10 w-9 !px-0" onClick={() => setSheetQty((q) => Math.max(1, q - 1))} disabled={sheetQty <= 1} aria-label="One less sheet">−</button>
+              <span className="w-8 text-center font-bold tabular-nums">{sheetQty}</span>
+              <button className="gs-btn h-10 w-9 !px-0" onClick={() => setSheetQty((q) => Math.min(50, q + 1))} aria-label="One more sheet">+</button>
+            </div>
+            {config.embed && (
+              <button className="gs-btn h-11 px-3 font-semibold sm:px-4" onClick={() => setCheckoutOpen(true)} disabled={!canOrder}>Check out<span className="hidden sm:inline"> now</span></button>
+            )}
+            <button className="gs-btn-primary h-11 flex-1 whitespace-nowrap px-5 text-base disabled:cursor-not-allowed disabled:opacity-50 sm:flex-none" onClick={addToCart} disabled={!canOrder || cartBusy}>
+              {cartBusy ? "Saving your sheet…" : `Add to cart · ${money(size.price * sheetQty)}`}
+            </button>
           </div>
         </div>
-        <SheetCanvas
-          lengthIn={autoSize ? Math.max(size.lengthIn, used) : size.lengthIn}
-          sheetLen={size.lengthIn}
-          zoom={zoom}
-          items={items}
-          assetsById={assetsById}
-          selected={selSet}
-          showGroups={advanced}
-          onPressItem={pressItem}
-          onMarquee={marqueeSelect}
-          onClear={() => setSelectedIds([])}
-          onPatch={patch}
-          onBegin={snapshot}
-          issueFor={itemIssue}
-          bg={bg}
+        {cartError && <p className="mt-1 text-sm text-red-700" role="alert">{cartError}</p>}
+        {cartAdded && !config.embed && <p className="mt-1 text-sm text-emerald-700" role="status">{cartAdded} added to your cart.</p>}
+      </div>
+
+      {checkoutOpen && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-[#0f172a]/50 p-4" onClick={(e) => e.target === e.currentTarget && setCheckoutOpen(false)}>
+          <div role="dialog" aria-modal="true" aria-label="Check out" className="relative max-h-[92vh] w-full max-w-md overflow-y-auto rounded-2xl">
+            <button onClick={() => setCheckoutOpen(false)} className="absolute right-3 top-3 z-10 grid h-9 w-9 place-items-center rounded-lg text-admin-ink/60 hover:bg-admin-ink/5" aria-label="Close checkout">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+            </button>
+        <Checkout
+          step={0}
+          initialQty={sheetQty}
+          config={config}
+          size={size}
+          issues={issues}
+          disabled={!items.length || blocking.length > 0 || uploading || failedUpload || used > MAX_LENGTH_IN}
+          disabledReason={!items.length ? "Add a design to the sheet." : uploading ? "Waiting for uploads to finish…" : failedUpload ? "A design failed to upload. Remove it and upload again." : blocking[0]?.message}
+          message={message}
+          submit={submitSheet}
         />
-        <p className="mt-2 text-xs text-admin-ink/60">Switch the background to black or a shirt color to catch stray white edges or boxes before you print.</p>
-      </section>
-    </main>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
-
 // ---------------------------------------------------------------------------
 // Layers (Advanced): every copy, grouped copies nested under their group.
 function LayersPanel(props: {
+  bare?: boolean;
   items: SheetItem[];
   assetsById: Map<string, LocalAsset>;
   selected: Set<string>;
@@ -1041,7 +1089,7 @@ function LayersPanel(props: {
   canGroup: boolean;
   canUngroup: boolean;
 }) {
-  const { items, assetsById, selected, onPick, onSelectAll, onGroup, onUngroup, canGroup, canUngroup } = props;
+  const { bare, items, assetsById, selected, onPick, onSelectAll, onGroup, onUngroup, canGroup, canUngroup } = props;
   const [expanded, setExpanded] = useState<Set<string>>(new Set()); // groups start collapsed
   const toggle = (k: string) => setExpanded((e) => { const n = new Set(e); if (n.has(k)) n.delete(k); else n.add(k); return n; });
   const rows: { key: string; group: boolean; ids: string[] }[] = [];
@@ -1084,13 +1132,13 @@ function LayersPanel(props: {
     );
   };
   return (
-    <Card title="Layers">
+    <Card title="Layers" bare={bare}>
       <div className="mb-2 flex flex-wrap gap-1.5">
         <button className="gs-btn" onClick={onSelectAll}>Select all</button>
         <button className="gs-btn" onClick={onGroup} disabled={!canGroup}>Group</button>
         <button className="gs-btn" onClick={onUngroup} disabled={!canUngroup}>Ungroup</button>
       </div>
-      <div className="max-h-[60vh] space-y-1 overflow-auto pr-1">
+      <div className={`space-y-1 pr-1 ${bare ? "" : "max-h-[60vh] overflow-auto"}`}>
         {rows.map((r) =>
           r.group ? (
             <div key={r.key} className="rounded-lg border border-dashed border-[#7c4dff]/40 p-1">
@@ -1234,7 +1282,7 @@ function SheetCanvas(props: {
 
   const height = lengthIn * ppi;
   return (
-    <div ref={wrapRef} className="max-h-[calc(100vh-150px)] overflow-auto rounded-xl border border-admin-ink/15 bg-white">
+    <div ref={wrapRef} className="max-h-[75vh] overflow-auto rounded-xl border border-admin-ink/15 bg-white lg:h-full lg:max-h-none">
       <div
         ref={sheetRef}
         className={`relative ${bg === "checker" ? "gs-checker" : ""}`}
@@ -1443,8 +1491,24 @@ function UploadMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConf
 }
 
 // ===========================================================================
+/**
+ * Hands a saved sheet to the cart: the business website's cart (the designer
+ * runs in its iframe) or the Shopify cart.
+ */
+function sendToCart(config: BuilderConfig, data: { id: string; number: string; lengthIn: number; variantId?: number | null }, qty: number) {
+  if (config.embed) {
+    if (window.parent === window) throw new Error("Open the designer from our website to use the cart.");
+    window.parent.postMessage({ type: "jm-gs-add-to-cart", sheet: { id: data.id, number: data.number, lengthIn: data.lengthIn, qty } }, config.site || "*");
+    return;
+  }
+  if (!data.variantId) throw new Error("We couldn't connect to the store to add this to your cart. Please try again in a minute.");
+  const link = `${window.location.origin}/gang-sheet/${data.id}`;
+  addToShopifyCart(data.variantId, qty, { "Gang sheet": data.number, "Size": `24 x ${data.lengthIn} in`, "Print file": link, "_gang_sheet_id": data.id });
+}
+
 function Checkout(props: {
   step: number;
+  initialQty?: number;
   config: BuilderConfig;
   size: SheetSize;
   issues: { level: "error" | "warn"; message: string }[];
@@ -1454,7 +1518,7 @@ function Checkout(props: {
   submit: (quantity: number, customer: { name: string; email: string; notes: string }) => Promise<Response>;
 }) {
   const { step, config, size, issues, disabled, disabledReason, message, submit } = props;
-  const [qty, setQty] = useState("1");
+  const [qty, setQty] = useState(String(props.initialQty ?? 1));
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [notes, setNotes] = useState("");
@@ -1467,12 +1531,17 @@ function Checkout(props: {
   const tax = config.embed ? Math.round(sub * config.taxRatePercent) / 100 : 0;
   const total = sub + ship + tax;
 
-  async function go() {
+  async function go(kind: "cart" | "checkout" = "checkout") {
     setBusy(true); setError(null);
     try {
       const res = await submit(q, { name, email, notes });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Something went wrong.");
+      if (kind === "cart") {
+        sendToCart(config, data, q);
+        setBusy(false);
+        return;
+      }
       if (config.embed) {
         const co = await fetch(`/api/gang-sheet/${data.id}/checkout`, {
           method: "POST",
@@ -1485,9 +1554,7 @@ function Checkout(props: {
         else window.location.href = cd.url;
         return;
       }
-      if (!data.variantId) throw new Error("We couldn't connect to the store to add this to your cart. Please try again in a minute.");
-      const link = `${window.location.origin}/gang-sheet/${data.id}`;
-      addToShopifyCart(data.variantId, q, { "Gang sheet": data.number, "Size": `24 x ${data.lengthIn} in`, "Print file": link, "_gang_sheet_id": data.id });
+      sendToCart(config, data, q);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Something went wrong.");
       setBusy(false);
@@ -1540,9 +1607,14 @@ function Checkout(props: {
         )}
         <div className="flex justify-between pt-1 text-lg font-extrabold"><dt>Total</dt><dd className="tabular-nums">{money(config.embed ? total : sub)}</dd></div>
       </dl>
-      <button onClick={go} disabled={disabled || busy} className="gs-btn-primary mt-3 w-full py-3 text-base disabled:cursor-not-allowed disabled:opacity-50">
-        {busy ? (config.embed ? "Opening secure checkout…" : "Saving your sheet…") : config.embed ? "Check out" : "Add to cart"}
+      <button onClick={() => go("checkout")} disabled={disabled || busy} className="gs-btn-primary mt-3 w-full py-3 text-base disabled:cursor-not-allowed disabled:opacity-50">
+        {busy ? (config.embed ? "Working on it…" : "Saving your sheet…") : config.embed ? "Check out now" : "Add to cart"}
       </button>
+      {config.embed && (
+        <button onClick={() => go("cart")} disabled={disabled || busy} className="gs-btn mt-2 w-full py-2.5 font-semibold disabled:cursor-not-allowed disabled:opacity-50">
+          Add to cart and keep shopping
+        </button>
+      )}
       {disabled && disabledReason && <p className="mt-2 text-xs text-admin-ink/60">{disabledReason}</p>}
       {error && <p className="mt-2 text-sm text-red-700">{error}</p>}
       <p className="mt-2 text-[11px] text-admin-ink/50">
@@ -1554,7 +1626,14 @@ function Checkout(props: {
   );
 }
 
-function Card({ title, children }: { title: string; children: React.ReactNode }) {
+function Card({ title, children, bare }: { title: string; children: React.ReactNode; bare?: boolean }) {
+  if (bare)
+    return (
+      <section>
+        <h2 className="mb-3 text-sm font-extrabold uppercase tracking-wide text-admin-ink/70">{title}</h2>
+        {children}
+      </section>
+    );
   return (
     <div className="rounded-2xl border border-admin-ink/10 bg-white p-4 shadow-sm">
       <h2 className="mb-3 text-sm font-extrabold uppercase tracking-wide text-admin-ink/70">{title}</h2>

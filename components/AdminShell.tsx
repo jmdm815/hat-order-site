@@ -31,6 +31,7 @@ const GROUPS: { title: string; items: Item[] }[] = [
       { id: "jobs", label: "Jobs", href: "/admin?tab=jobs", icon: "briefcase" },
       { id: "tasks", label: "Tasks", href: "/admin?tab=tasks", icon: "check" },
       { id: "sanmar-order", label: "SanMar Order", href: "/admin/sanmar-order", icon: "truck" },
+      { id: "dtf-orders", label: "DTF Orders", href: "/admin/dtf-orders", icon: "image" },
       { id: "sewouts", label: "Sewout Library", href: "/admin/sewouts", icon: "thread" },
     ],
   },

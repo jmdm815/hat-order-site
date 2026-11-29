@@ -380,6 +380,9 @@ p { margin: 0; }
 .cart-line-main { display: grid; gap: 2px; min-width: 0; }
 .cart-line-main a { font-weight: 700; text-decoration: none; line-height: 1.25; }
 .cart-line-main a:hover { text-decoration: underline; }
+.cart-line-name { font-weight: 700; line-height: 1.25; }
+.cart-sheet-thumb { display: block; width: 72px; height: 90px; border-radius: 8px; background: repeating-conic-gradient(#e6e8ee 0% 25%, #fff 0% 50%) 0 0 / 12px 12px; overflow: hidden; }
+.cart-sheet-thumb img { object-fit: contain; }
 .cart-line-main .muted { font-size: 14px; }
 .cart-line-row { display: flex; align-items: center; gap: 14px; margin-top: 8px; }
 .link-btn { border: 0; background: none; padding: 4px 0; font: inherit; font-size: 14px; color: var(--muted); text-decoration: underline; cursor: pointer; }
