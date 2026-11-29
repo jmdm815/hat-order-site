@@ -10,6 +10,8 @@
   },
   "dependencies": {
     "@napi-rs/canvas": "1.1.1",
+    "@simplewebauthn/browser": "13.3.0",
+    "@simplewebauthn/server": "13.3.3",
     "@sparticuz/chromium": "147.0.2",
     "@types/pdfkit": "^0.17.6",
     "@vercel/blob": "^2.8.0",

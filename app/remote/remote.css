@@ -1,0 +1,50 @@
+/* JM Remote styles, scoped under .jmr so they never touch the admin site. */
+.jmr {
+  --bg: #0f1730;
+  --panel: #18224a;
+  --line: #2b3768;
+  --ink: #f3f5fb;
+  --muted: #a9b2d0;
+  --red: #e0373f;
+  --green: #3ccf8e;
+  --amber: #f2b33d;
+  color-scheme: dark;
+}
+.jmr, .jmr * { box-sizing: border-box; }
+.jmr { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font: 16px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; -webkit-tap-highlight-color: transparent;  min-height: 100dvh; }
+.jmr button { font: inherit; color: inherit; }
+.jmr .screen { min-height: 100dvh; display: flex; flex-direction: column; padding: max(24px, env(safe-area-inset-top)) 20px max(24px, env(safe-area-inset-bottom)); max-width: 480px; margin: 0 auto; }
+.jmr .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 20px; letter-spacing: -0.01em; }
+.jmr .brand-mark { width: 34px; height: 34px; border-radius: 10px; background: var(--red); display: grid; place-items: center; }
+.jmr .card { background: var(--panel); border: 1px solid var(--line); border-radius: 20px; padding: 22px; margin-top: 24px; }
+.jmr .card h1 { font-weight: 800; margin: 0 0 6px; font-size: 26px; line-height: 1.15; letter-spacing: -0.02em; }
+.jmr .card p { margin: 0; color: var(--muted); }
+.jmr .btn { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; min-height: 54px; border: 0; border-radius: 14px; background: var(--red); color: #fff; font-weight: 700; font-size: 17px; margin-top: 18px; cursor: pointer; }
+.jmr .btn:disabled { opacity: 0.55; }
+.jmr .btn.secondary { background: transparent; border: 1px solid var(--line); color: var(--ink); font-weight: 600; }
+.jmr .field { display: grid; gap: 6px; margin-top: 16px; font-size: 14px; font-weight: 600; color: var(--muted); }
+.jmr .field input { width: 100%; min-width: 0; min-height: 52px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); padding: 0 14px; font-size: 18px; }
+.jmr .code-input { letter-spacing: 0.4em; text-align: center; font-size: 26px !important; font-weight: 700; }
+.jmr .error { margin-top: 14px; color: #ff8d92; font-weight: 600; }
+.jmr .status { display: flex; align-items: center; gap: 10px; margin-top: 16px; font-weight: 600; }
+.jmr .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); flex: none; }
+.jmr .dot.on { background: var(--green); box-shadow: 0 0 0 4px rgba(60, 207, 142, 0.18); }
+.jmr .dot.off { background: var(--amber); }
+.jmr .fine { margin-top: auto; padding-top: 24px; font-size: 13px; color: var(--muted); text-align: center; }
+.jmr .link { background: none; border: 0; color: var(--muted); text-decoration: underline; padding: 8px; cursor: pointer; }
+.jmr .viewer { position: fixed; inset: 0; display: flex; flex-direction: column; background: #000; }
+.jmr .vbar { display: flex; align-items: center; gap: 6px; padding: max(8px, env(safe-area-inset-top)) 10px 8px; background: var(--bg); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.jmr .vbar .title { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 14px; margin-right: auto; min-width: 0; }
+.jmr .ibtn { min-width: 44px; height: 40px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); display: grid; place-items: center; padding: 0 10px; font-size: 14px; font-weight: 600; cursor: pointer; }
+.jmr .ibtn.on { background: var(--ink); color: var(--bg); }
+.jmr .ibtn.danger { border-color: transparent; background: var(--red); color: #fff; }
+.jmr .stage { position: relative; flex: 1; overflow: auto; -webkit-overflow-scrolling: touch; touch-action: pan-x pan-y; display: flex; align-items: flex-start; justify-content: center; }
+.jmr .stage video { display: block; margin: auto; flex: none; max-width: none; background: #111; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.jmr .scroll-strip { position: absolute; right: 0; top: 0; bottom: 0; width: 46px; touch-action: none; background: linear-gradient(to left, rgba(15, 23, 48, 0.55), rgba(15, 23, 48, 0)); display: flex; align-items: center; justify-content: center; }
+.jmr .scroll-strip span { writing-mode: vertical-rl; font-size: 11px; font-weight: 700; color: rgba(255, 255, 255, 0.7); letter-spacing: 0.1em; }
+.jmr .overlay-msg { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 24px; color: var(--muted); }
+.jmr .kbd { background: var(--bg); border-top: 1px solid var(--line); padding: 10px 10px max(10px, env(safe-area-inset-bottom)); display: grid; gap: 8px; }
+.jmr .kbd-row { display: flex; gap: 6px; overflow-x: auto; }
+.jmr .kbd-row form { display: flex; gap: 6px; flex: 1; }
+.jmr .kbd input { flex: 1; min-width: 0; min-height: 44px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); padding: 0 12px; font-size: 16px; }
+.jmr .toast { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); background: rgba(15, 23, 48, 0.92); border: 1px solid var(--line); padding: 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; pointer-events: none; }

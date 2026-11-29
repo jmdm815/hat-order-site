@@ -1,0 +1,11 @@
+{
+  "name": "jm-remote-helper",
+  "productName": "JM Remote",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Shares this Mac's screen with your paired phone through JM Remote.",
+  "main": "main.js",
+  "dependencies": {
+    "electron": "45.4.1"
+  }
+}

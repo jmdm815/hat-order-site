@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'">
+<title>JM Remote</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 22px; background: #0f1730; color: #f3f5fb; font: 14px/1.5 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; user-select: none; }
+  h1 { margin: 0; font-size: 20px; display: flex; align-items: center; gap: 10px; }
+  .mark { width: 30px; height: 30px; border-radius: 9px; background: #e0373f; display: grid; place-items: center; }
+  .card { background: #18224a; border: 1px solid #2b3768; border-radius: 14px; padding: 14px 16px; margin-top: 14px; }
+  .card h2 { margin: 0 0 8px; font-size: 12px; font-weight: 700; color: #a9b2d0; }
+  .row { display: flex; align-items: center; gap: 10px; margin: 6px 0; }
+  .row span.grow { flex: 1; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #f2b33d; flex: none; }
+  .dot.on { background: #3ccf8e; }
+  button { font: inherit; font-weight: 600; color: #f3f5fb; background: #2b3768; border: 0; border-radius: 9px; padding: 7px 12px; cursor: pointer; }
+  button.primary { background: #e0373f; }
+  button.link { background: none; color: #a9b2d0; text-decoration: underline; padding: 4px; }
+  .code { font-size: 40px; font-weight: 800; letter-spacing: 0.25em; text-align: center; margin: 6px 0 2px; font-variant-numeric: tabular-nums; }
+  .muted { color: #a9b2d0; font-size: 13px; margin: 0; }
+  .live { background: #e0373f; border-color: #e0373f; }
+  .live .muted { color: #ffe3e4; }
+  .err { color: #ff8d92; font-weight: 600; margin: 8px 0 0; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid #2b3768; }
+  li:first-child { border-top: 0; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+  <h1><span class="mark"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></span>JM Remote</h1>
+
+  <div class="card live" id="live" hidden>
+    <div class="row"><span class="grow"><b id="liveText">Your phone is connected</b><br><span class="muted">It can see and control this Mac.</span></span><button id="disconnect">Disconnect</button></div>
+  </div>
+
+  <div class="card">
+    <h2>Status</h2>
+    <div class="row"><span class="dot" id="onlineDot"></span><span class="grow" id="onlineText">Connecting…</span></div>
+    <p class="err" id="error" hidden></p>
+  </div>
+
+  <div class="card">
+    <h2>Permissions</h2>
+    <div class="row"><span class="dot" id="screenDot"></span><span class="grow">Screen Recording</span><button id="screenFix" class="link">Open settings</button></div>
+    <div class="row"><span class="dot" id="axDot"></span><span class="grow">Accessibility (taps and typing)</span><button id="axFix" class="link">Allow</button></div>
+    <p class="muted" id="permHint">macOS lists JM Remote as “Electron”. Turn it on in both, then quit and reopen JM Remote from the menu bar.</p>
+  </div>
+
+  <div class="card">
+    <h2>Phones</h2>
+    <div id="pairBox" hidden>
+      <p class="muted">On your phone, open JM Remote, tap <b>Pair this phone</b> and enter:</p>
+      <div class="code" id="code">------</div>
+      <p class="muted" id="expires"></p>
+      <div class="row"><span class="grow"></span><button id="cancelPair">Done</button></div>
+    </div>
+    <ul id="devices"></ul>
+    <div class="row" id="pairRow"><button class="primary" id="pair">Pair a phone</button><span class="grow"></span><button class="link" id="removeAll" hidden>Remove all</button></div>
+  </div>
+<script src="status.js"></script>
+</body>
+</html>
