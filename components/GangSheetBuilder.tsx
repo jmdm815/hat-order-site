@@ -301,6 +301,7 @@ export default function GangSheetBuilder({ embed = false, initialMode = "build",
 
 // ===========================================================================
 // Build mode
+type PanelTab = "designs" | "selected" | "layers" | "checkout";
 function IconBtn({ label, onClick, disabled, children }: { label: string; onClick: () => void; disabled?: boolean; children: React.ReactNode }) {
   return (
     <button className="gs-btn h-9 w-9 !px-0 grid place-items-center" onClick={onClick} disabled={disabled} aria-label={label} title={label}>
@@ -324,6 +325,8 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
   const [zoom, setZoom] = useState(1);
   const [message, setMessage] = useState<string | null>(null);
   const [advanced, setAdvancedState] = useState(false);
+  const [tab, setTab] = useState<PanelTab>("designs");
+  const [openAssets, setOpenAssets] = useState<Set<string>>(new Set()); // design cards pinned open (tap on touch screens)
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -403,11 +406,14 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
     if (additive) next = selSet.has(it.id) ? selectedIds.filter((id) => !unit.includes(id)) : [...selectedIds, ...unit];
     else next = selSet.has(it.id) ? selectedIds : unit;
     setSelectedIds(next);
+    if (next.length) setTab((t) => (t === "designs" ? "selected" : t));
     return next;
   };
   const marqueeSelect = (ids: string[], additive: boolean) => {
     const full = expand(ids);
-    setSelectedIds(additive ? [...new Set([...selectedIds, ...full])] : full);
+    const next = additive ? [...new Set([...selectedIds, ...full])] : full;
+    setSelectedIds(next);
+    if (next.length) setTab((t) => (t === "designs" ? "selected" : t));
   };
   const patch = (map: Map<string, Partial<SheetItem>>) => setItems((all) => all.map((it) => (map.has(it.id) ? { ...it, ...map.get(it.id) } : it)));
 
@@ -647,91 +653,122 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
     { kind: "vmiddle", label: "Center down", icon: <path d="M3 12h18M7 6h4v12H7zM13 8h4v8h-4z" /> },
     { kind: "bottom", label: "Align bottom", icon: <path d="M3 20h18M7 6h4v10H7zM13 10h4v6h-4z" /> },
   ];
+  const panel: PanelTab = (tab === "selected" && !selItems.length) || (tab === "layers" && !advanced) ? "designs" : tab;
   const alignTarget = selUnits.length === 1 ? "the sheet" : "each other";
 
   return (
     <main className="mx-auto max-w-[1400px] px-4 sm:px-6 py-5 grid gap-5 lg:grid-cols-[380px_minmax(0,1fr)]">
       {/* ------------------------------------------------ left panel */}
-      <section className="space-y-4 min-w-0">
-        <Card title="1. Upload your designs">
-          <div
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => { e.preventDefault(); onFiles(e.dataTransfer.files); }}
-            onClick={() => fileRef.current?.click()}
-            className="cursor-pointer rounded-xl border-2 border-dashed border-admin-ink/20 bg-admin-bg/60 px-4 py-6 text-center hover:border-admin-accent"
-          >
-            <p className="font-semibold">Drop files or click to upload</p>
-            <p className="mt-1 text-xs text-admin-ink/60">PNG with a transparent background or vector PDF work best. SVG, JPG and WEBP also work.</p>
-            <input ref={fileRef} type="file" multiple accept="image/png,application/pdf,.pdf,image/svg+xml,image/jpeg,image/webp" className="hidden" onChange={(e) => { if (e.target.files) onFiles(e.target.files); e.target.value = ""; }} />
-          </div>
-          {assets.length > 0 && (
-            <ul className="mt-3 space-y-3">
-              {assets.map((a) => {
-                const count = items.filter((i) => i.assetId === a.id).length;
-                const maxSharp = a.isVector ? null : a.pxW / DPI;
-                const w = Number(a.addW);
-                return (
-                  <li key={a.id} className="rounded-xl border border-admin-ink/10 p-3">
-                    <div className="flex gap-3">
-                      <div className="h-16 w-16 flex-none rounded-lg gs-checker grid place-items-center overflow-hidden">
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img src={a.previewUrl} alt="" className="max-h-full max-w-full object-contain" />
-                      </div>
-                      <div className="min-w-0 flex-1 text-sm">
-                        <p className="font-semibold truncate">{a.name}</p>
-                        <p className="text-xs text-admin-ink/60">
-                          {a.isVector ? "Vector: sharp at any size" : `${a.pxW}×${a.pxH}px · up to ${maxSharp!.toFixed(1)}" wide at ${RECOMMENDED_PPI} PPI (${(a.pxW / MIN_PPI).toFixed(1)}" max at ${MIN_PPI})`}
-                        </p>
-                        <div className="mt-1 flex flex-wrap gap-1 text-[11px] font-semibold">
-                          {!a.hasTransparency && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-amber-800">No transparent background</span>}
-                          {a.status === "uploading" && <span className="rounded bg-blue-50 px-1.5 py-0.5 text-blue-700">Uploading {Math.round(a.progress)}%</span>}
-                          {a.status === "error" && <span className="rounded bg-red-50 px-1.5 py-0.5 text-red-700">Upload failed</span>}
-                        </div>
-                      </div>
-                      <button onClick={() => removeAsset(a.id)} className="self-start text-admin-ink/40 hover:text-red-600 text-lg leading-none" aria-label={`Remove ${a.name}`}>×</button>
-                    </div>
-                    <div className="mt-3 grid grid-cols-[1fr_auto] items-end gap-3">
-                      <label className="text-xs text-admin-ink/70">Width (in)
-                        <input
-                          key={`w-${a.id}-${a.addW}`}
-                          defaultValue={a.addW}
-                          inputMode="decimal"
-                          className="gs-input"
-                          onBlur={(e) => e.target.value !== a.addW && setDesignWidth(a, e.target.value)}
-                          onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
-                        />
-                      </label>
-                      <div className="text-xs text-admin-ink/70">
-                        Copies
-                        <div className="mt-1 flex items-center gap-1" role="group" aria-label={`Copies of ${a.name}`}>
-                          <button type="button" onClick={() => setCopies(a, count - 1)} disabled={count === 0} className="gs-btn h-[38px] w-9 !px-0 text-lg leading-none" aria-label={`One less ${a.name}`}>−</button>
+      <section className="min-w-0 lg:sticky lg:top-3 lg:self-start lg:max-h-[calc(100vh-24px)] lg:overflow-y-auto lg:pr-1">
+        <div className="sticky top-0 z-10 mb-3 grid grid-flow-col auto-cols-fr gap-1 rounded-xl border border-admin-ink/10 bg-white p-1 shadow-sm text-xs font-bold" role="tablist" aria-label="Designer panels">
+          {(([
+            ["designs", `Designs${assets.length ? ` (${assets.length})` : ""}`],
+            ["selected", `Selected${selItems.length ? ` (${selItems.length})` : ""}`],
+            ...(advanced ? [["layers", "Layers"]] : []),
+            ["checkout", `Check out · ${money(size.price)}`],
+          ]) as [PanelTab, string][]).map(([k, label]) => (
+            <button
+              key={k}
+              role="tab"
+              aria-selected={panel === k}
+              disabled={k === "selected" && !selItems.length}
+              onClick={() => setTab(k)}
+              className={`rounded-lg px-2 py-2 leading-tight disabled:opacity-40 ${panel === k ? (k === "checkout" ? "bg-[#d42a32] text-white" : "bg-[#1d2b4f] text-white") : "text-admin-ink/70 hover:bg-admin-ink/5"}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="space-y-4">
+          {panel === "designs" && (
+          <Card title="Your designs">
+            <div
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => { e.preventDefault(); onFiles(e.dataTransfer.files); }}
+              onClick={() => fileRef.current?.click()}
+              className={`cursor-pointer rounded-xl border-2 border-dashed border-admin-ink/20 bg-admin-bg/60 px-4 text-center hover:border-admin-accent ${assets.length ? "py-3" : "py-6"}`}
+            >
+              <p className="font-semibold">Drop files or click to upload</p>
+              <p className={`mt-1 text-xs text-admin-ink/60 ${assets.length ? "hidden" : ""}`}>PNG with a transparent background or vector PDF work best. SVG, JPG and WEBP also work.</p>
+              <input ref={fileRef} type="file" multiple accept="image/png,application/pdf,.pdf,image/svg+xml,image/jpeg,image/webp" className="hidden" onChange={(e) => { if (e.target.files) onFiles(e.target.files); e.target.value = ""; }} />
+            </div>
+            {assets.length > 0 && (
+              <ul className="mt-3 space-y-2">
+                {assets.map((a) => {
+                  const count = items.filter((i) => i.assetId === a.id).length;
+                  const maxSharp = a.isVector ? null : a.pxW / DPI;
+                  const w = Number(a.addW);
+                  const open = openAssets.has(a.id);
+                  return (
+                    <li
+                      key={a.id}
+                      className={`group rounded-xl border p-2 transition-colors ${open ? "border-admin-ink/25 bg-admin-bg/40" : "border-admin-ink/10 hover:border-admin-ink/25"}`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => setOpenAssets((o) => { const n = new Set(o); if (n.has(a.id)) n.delete(a.id); else n.add(a.id); return n; })}
+                          aria-expanded={open}
+                          aria-label={`${open ? "Hide" : "Show"} details for ${a.name}`}
+                          className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                        >
+                          <span className="h-10 w-10 flex-none rounded-md gs-checker grid place-items-center overflow-hidden">
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img src={a.previewUrl} alt="" className="max-h-full max-w-full object-contain" />
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-sm font-semibold">{a.name}</span>
+                            <span className="flex items-center gap-1.5 text-[11px] text-admin-ink/60">
+                              {w > 0 ? `${w}" × ${round3((w * a.pxH) / a.pxW)}"` : "Set a width"}
+                              {a.status === "uploading" && <span className="font-semibold text-blue-700">Uploading {Math.round(a.progress)}%</span>}
+                              {a.status === "error" && <span className="font-semibold text-red-700">Upload failed</span>}
+                              {a.status !== "error" && w > 0 && (a.isVector ? <span className="font-semibold text-emerald-700">Vector</span> : <span className={`font-semibold ${ppiLevel(a.pxW / w) === "great" ? "text-emerald-700" : ppiLevel(a.pxW / w) === "ok" ? "text-amber-700" : "text-red-700"}`}>{Math.round(a.pxW / w)} PPI</span>)}
+                              {!a.hasTransparency && <span className="font-semibold text-amber-700" title="No transparent background">No transparency</span>}
+                            </span>
+                          </span>
+                        </button>
+                        <div className="flex flex-none items-center gap-1" role="group" aria-label={`Copies of ${a.name}`}>
+                          <button type="button" onClick={() => setCopies(a, count - 1)} disabled={count === 0} className="gs-btn h-8 w-8 !px-0 text-base leading-none" aria-label={`One less ${a.name}`}>−</button>
                           <input
                             key={`c-${a.id}-${count}`}
                             defaultValue={count}
                             inputMode="numeric"
                             aria-label={`Number of copies of ${a.name}`}
-                            className="gs-input !mt-0 !w-14 text-center font-bold tabular-nums"
+                            title="Copies on the sheet"
+                            className="gs-input !mt-0 !h-8 !w-11 !px-1 !py-0 text-center font-bold tabular-nums"
                             onBlur={(e) => setCopies(a, Number(e.target.value) || 0)}
                             onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
                           />
-                          <button type="button" onClick={() => setCopies(a, count + 1)} className="gs-btn h-[38px] w-9 !px-0 text-lg leading-none" aria-label={`One more ${a.name}`}>+</button>
+                          <button type="button" onClick={() => setCopies(a, count + 1)} className="gs-btn h-8 w-8 !px-0 text-base leading-none" aria-label={`One more ${a.name}`}>+</button>
                         </div>
                       </div>
-                    </div>
-                    {w > 0 && (
-                      <p className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-admin-ink/60">
-                        {w}&quot; × {round3((w * a.pxH) / a.pxW)}&quot; each
-                        <PpiBadge ppi={a.isVector ? Infinity : a.pxW / w} />
-                      </p>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
+                      {/* details: open on hover, keyboard focus, or a tap on the name */}
+                      <div className={`${open ? "grid" : "hidden group-hover:grid group-focus-within:grid"} mt-2 grid-cols-[1fr_auto] items-end gap-x-3 gap-y-1.5 border-t border-admin-ink/10 pt-2`}>
+                        <label className="text-xs text-admin-ink/70">Width (in)
+                          <input
+                            key={`w-${a.id}-${a.addW}`}
+                            defaultValue={a.addW}
+                            inputMode="decimal"
+                            className="gs-input"
+                            onBlur={(e) => e.target.value !== a.addW && setDesignWidth(a, e.target.value)}
+                            onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
+                          />
+                        </label>
+                        <button onClick={() => removeAsset(a.id)} className="gs-btn h-[38px] text-red-700" aria-label={`Remove ${a.name}`}>Remove</button>
+                        <p className="col-span-2 flex flex-wrap items-center gap-1.5 text-[11px] text-admin-ink/60">
+                          {w > 0 && <PpiBadge ppi={a.isVector ? Infinity : a.pxW / w} />}
+                          {a.isVector ? "Vector: sharp at any size" : `${a.pxW}×${a.pxH}px · sharp up to ${maxSharp!.toFixed(1)}" wide at ${RECOMMENDED_PPI} PPI, ${(a.pxW / MIN_PPI).toFixed(1)}" at ${MIN_PPI}`}
+                        </p>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {assets.length > 0 && <p className="mt-2 text-[11px] text-admin-ink/50">Hover a design (or tap its name) for width and print details.</p>}
+          </Card>
           )}
-        </Card>
-
-        {selItems.length > 0 && (
+          {panel === "selected" && selItems.length > 0 && (
           <Card title={sel ? "Selected design" : `${selItems.length} designs selected${selUnits.length === 1 && selGrouped ? " (group)" : ""}`}>
             {sel && selAsset ? (
               <>
@@ -761,9 +798,9 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
               Shift-click or drag a box to select more. Arrow keys nudge ⅛&quot; (Shift = 1&quot;). Ctrl/⌘+Z undoes{advanced ? "; Ctrl/⌘+G groups." : "."}
             </p>
           </Card>
-        )}
-
-        {advanced && items.length > 0 && (
+          )}
+          {panel === "layers" && (
+            items.length ? (
           <LayersPanel
             items={items}
             assetsById={assetsById}
@@ -775,10 +812,13 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
             canGroup={selUnits.length > 1}
             canUngroup={selGrouped}
           />
-        )}
-
+            ) : (
+              <Card title="Layers"><p className="text-sm text-admin-ink/60">Add designs to the sheet to see them here.</p></Card>
+            )
+          )}
+          {panel === "checkout" && (
         <Checkout
-          step={2}
+          step={0}
           config={config}
           size={size}
           issues={issues}
@@ -798,6 +838,8 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
             return res;
           }}
         />
+          )}
+        </div>
       </section>
 
       {/* ------------------------------------------------ sheet canvas */}
@@ -816,7 +858,7 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
               </select>
             </label>
             <span className="text-admin-ink/60">{items.length} design{items.length === 1 ? "" : "s"} · {fmtIn(used)} of {size.lengthIn}&quot; used</span>
-            <div className="ml-auto flex items-center gap-1">
+            <div className="ml-auto flex flex-wrap items-center gap-1">
               <div className="mr-2 flex rounded-lg bg-admin-ink/5 p-0.5 text-xs font-semibold" role="group" aria-label="Controls">
                 {([false, true] as const).map((v) => (
                   <button key={String(v)} onClick={() => setAdvanced(v)} aria-pressed={advanced === v} className={`rounded-md px-2.5 py-1.5 ${advanced === v ? "bg-white text-admin-ink shadow-sm" : "text-admin-ink/60"}`}>
@@ -832,8 +874,9 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
               </button>
               <span className="mx-1 h-6 w-px bg-admin-ink/15" aria-hidden="true" />
               <button className="gs-btn px-2.5" onClick={() => setZoom((z) => Math.max(0.5, z - 0.25))} aria-label="Zoom out">−</button>
-              <span className="w-11 text-center tabular-nums">{Math.round(zoom * 100)}%</span>
+              <button className="w-12 rounded text-center tabular-nums hover:bg-admin-ink/5" onClick={() => setZoom(1)} title="Reset zoom">{Math.round(zoom * 100)}%</button>
               <button className="gs-btn px-2.5" onClick={() => setZoom((z) => Math.min(4, z + 0.25))} aria-label="Zoom in">+</button>
+              <button className="gs-btn px-2.5 text-xs font-semibold" onClick={() => setZoom(1)} disabled={zoom === 1} title="Reset zoom to fit the sheet width">Reset</button>
             </div>
           </div>
 
@@ -930,6 +973,8 @@ function LayersPanel(props: {
   canUngroup: boolean;
 }) {
   const { items, assetsById, selected, onPick, onSelectAll, onGroup, onUngroup, canGroup, canUngroup } = props;
+  const [expanded, setExpanded] = useState<Set<string>>(new Set()); // groups start collapsed
+  const toggle = (k: string) => setExpanded((e) => { const n = new Set(e); if (n.has(k)) n.delete(k); else n.add(k); return n; });
   const rows: { key: string; group: boolean; ids: string[] }[] = [];
   const seen = new Set<string>();
   for (const it of items) {
@@ -941,12 +986,14 @@ function LayersPanel(props: {
   }
   const byId = new Map(items.map((i) => [i.id, i]));
   const counter = new Map<string, number>();
-  const label = (id: string) => {
+  const labels = new Map<string, string>();
+  for (const r of rows) for (const id of r.ids) {
     const it = byId.get(id)!;
     const n = (counter.get(it.assetId) ?? 0) + 1;
     counter.set(it.assetId, n);
-    return `${assetsById.get(it.assetId)?.name ?? "Design"} #${n}`;
-  };
+    labels.set(id, `${assetsById.get(it.assetId)?.name ?? "Design"} #${n}`);
+  }
+  const label = (id: string) => labels.get(id)!;
   const row = (id: string, nested?: boolean) => {
     const it = byId.get(id)!;
     const a = assetsById.get(it.assetId);
@@ -974,18 +1021,37 @@ function LayersPanel(props: {
         <button className="gs-btn" onClick={onGroup} disabled={!canGroup}>Group</button>
         <button className="gs-btn" onClick={onUngroup} disabled={!canUngroup}>Ungroup</button>
       </div>
-      <div className="max-h-80 space-y-1 overflow-auto pr-1">
+      <div className="max-h-[60vh] space-y-1 overflow-auto pr-1">
         {rows.map((r) =>
           r.group ? (
             <div key={r.key} className="rounded-lg border border-dashed border-[#7c4dff]/40 p-1">
-              <button
-                type="button"
-                onClick={(e) => onPick(r.ids, e.shiftKey || e.metaKey || e.ctrlKey)}
-                className={`flex w-full items-center justify-between rounded-md px-2 py-1 text-xs font-bold ${r.ids.every((id) => selected.has(id)) ? "bg-[#7c4dff]/10 text-[#5b2fd6]" : "text-[#5b2fd6] hover:bg-[#7c4dff]/5"}`}
-              >
-                <span>Group · {r.ids.length} copies</span>
-              </button>
-              {r.ids.map((id) => row(id, true))}
+              <div className={`flex items-center gap-1 rounded-md ${r.ids.every((id) => selected.has(id)) ? "bg-[#7c4dff]/10" : "hover:bg-[#7c4dff]/5"}`}>
+                <button
+                  type="button"
+                  onClick={() => toggle(r.key)}
+                  aria-expanded={expanded.has(r.key)}
+                  aria-label={`${expanded.has(r.key) ? "Hide" : "Show"} copies in this group`}
+                  className="grid h-7 w-7 flex-none place-items-center rounded text-[#5b2fd6] hover:bg-[#7c4dff]/10"
+                >
+                  <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" className={`transition-transform ${expanded.has(r.key) ? "rotate-90" : ""}`}><path d="M4 2l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => onPick(r.ids, e.shiftKey || e.metaKey || e.ctrlKey)}
+                  className="flex min-w-0 flex-1 items-center gap-2 py-1 pr-2 text-left text-xs font-bold text-[#5b2fd6]"
+                >
+                  <span className="flex -space-x-2">
+                    {[...new Set(r.ids.map((id) => byId.get(id)!.assetId))].slice(0, 3).map((aid) => (
+                      <span key={aid} className="h-6 w-6 rounded gs-checker ring-1 ring-white grid place-items-center overflow-hidden">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        {assetsById.get(aid) && <img src={assetsById.get(aid)!.previewUrl} alt="" className="max-h-full max-w-full object-contain" />}
+                      </span>
+                    ))}
+                  </span>
+                  <span className="truncate">Group · {r.ids.length} copies</span>
+                </button>
+              </div>
+              {expanded.has(r.key) && r.ids.map((id) => row(id, true))}
             </div>
           ) : (
             row(r.ids[0])
@@ -1360,7 +1426,7 @@ function Checkout(props: {
   }
 
   return (
-    <Card title={`${step}. ${config.embed ? "Check out" : "Add to cart"}`}>
+    <Card title={`${step ? `${step}. ` : ""}${config.embed ? "Check out" : "Add to cart"}`}>
       {issues.length > 0 && (
         <ul className="mb-3 space-y-1.5 text-sm">
           {issues.slice(0, 6).map((i, k) => (
