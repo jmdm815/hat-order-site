@@ -48,6 +48,9 @@ echo "Using $(command -v node) ($(node -v))"
 say "Installing JM Remote (downloads about 100 MB the first time)"
 cd "$DEST"
 npm install --omit=dev --no-audit --no-fund --loglevel=error
+# Newer Electron versions download the app itself in a separate step.
+echo "Downloading Electron…"
+node node_modules/electron/install.js
 ELECTRON="$DEST/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron"
 [ -x "$ELECTRON" ] || { echo "The download didn't finish. Check the internet connection and run this again."; read -n 1 -s -r -p "Press any key to close."; exit 1; }
 
