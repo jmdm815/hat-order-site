@@ -2,6 +2,9 @@ import sharp, { type OverlayOptions } from "sharp";
 import { put } from "@vercel/blob";
 import { DPI, SHEET_WIDTH_IN, type GangSheetRecord } from "./gang-sheet";
 import { fetchPrivateBlob, saveSheet } from "./gang-sheet-store";
+import { renderPdfToPng } from "./pdf-raster";
+
+const isPdf = (contentType?: string, url?: string) => contentType === "application/pdf" || /\.pdf($|\?)/i.test(url ?? "");
 
 sharp.cache(false);
 
@@ -16,7 +19,12 @@ export async function renderSheet(rec: GangSheetRecord): Promise<GangSheetRecord
     if (rec.mode === "upload" && rec.uploadedSheet) {
       const res = await fetchPrivateBlob(rec.uploadedSheet.url);
       if (!res.ok) throw new Error(`Couldn't read the uploaded sheet (${res.status})`);
-      const buf = Buffer.from(await res.arrayBuffer());
+      let buf: Buffer = Buffer.from(await res.arrayBuffer());
+      if (isPdf(rec.uploadedSheet.contentType, rec.uploadedSheet.url)) {
+        // Vector PDF: render straight to the print size, no resampling.
+        const w = Math.min(SHEET_WIDTH_IN * DPI, Math.round((rec.uploadWidthIn ?? SHEET_WIDTH_IN) * DPI));
+        buf = await renderPdfToPng(buf, w, Math.max(1, Math.round((w * rec.uploadedSheet.pxH) / rec.uploadedSheet.pxW)));
+      }
       // Print at the width the customer chose: actual size (default) or scaled
       // to fill 24". Resample to 300 dpi only if needed, then pad the right
       // side with transparency so the print file is always 7200 px (24") wide.
@@ -50,6 +58,11 @@ export async function renderSheet(rec: GangSheetRecord): Promise<GangSheetRecord
         const artW = sideways ? boxH : boxW;
         const artH = sideways ? boxW : boxH;
         const key = `${a.id}:${artW}x${artH}:${it.rot}`;
+        if (!pieces.has(key) && isPdf(a.contentType, a.url)) {
+          let piece = sharp(await renderPdfToPng(src, artW, artH), { limitInputPixels: false });
+          if (it.rot) piece = piece.rotate(it.rot);
+          pieces.set(key, await piece.png().toBuffer());
+        }
         if (!pieces.has(key)) {
           const opts = a.isVector ? { density: Math.min(2400, Math.max(72, (72 * artW) / Math.max(1, a.pxW))), limitInputPixels: false } : { limitInputPixels: false };
           let piece = sharp(src, opts).ensureAlpha().resize(artW, artH, { fit: "fill", kernel: "lanczos3" });

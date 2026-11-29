@@ -172,12 +172,51 @@ async function inspectImage(file: File, url: string) {
   return { pxW, pxH, isVector, hasTransparency };
 }
 
+// PDFs (vector art, e.g. saved from Illustrator): read page 1's artboard size
+// and draw a transparent PNG preview in the browser with pdf.js. The print
+// file is rendered from the PDF itself on the server at full resolution.
+const PDF_WORKER = "/pdfjs/pdf.worker-6.5.438.min.mjs";
+const isPdfFile = (f: File) => f.type === "application/pdf" || /\.pdf$/i.test(f.name);
+async function inspectPdf(file: File) {
+  const pdfjs = await import("pdfjs-dist");
+  pdfjs.GlobalWorkerOptions.workerSrc = PDF_WORKER;
+  const task = pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) });
+  const doc = await task.promise;
+  try {
+    const page = await doc.getPage(1);
+    const base = page.getViewport({ scale: 1 });
+    const wIn = base.width / 72, hIn = base.height / 72;
+    const scale = Math.min(4, 1600 / Math.max(base.width, base.height));
+    const vp = page.getViewport({ scale });
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(vp.width));
+    canvas.height = Math.max(1, Math.round(vp.height));
+    const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
+    await page.render({ canvas, canvasContext: ctx, viewport: vp, background: "rgba(0,0,0,0)" }).promise;
+    let hasTransparency = false;
+    const d = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    for (let i = 3; i < d.length; i += 16) if (d[i] < 250) { hasTransparency = true; break; }
+    const blob: Blob = await new Promise((res, rej) => canvas.toBlob((b) => (b ? res(b) : rej(new Error("preview failed"))), "image/png"));
+    return {
+      pxW: Math.round(wIn * DPI),
+      pxH: Math.round(hIn * DPI),
+      isVector: true,
+      hasTransparency,
+      previewUrl: URL.createObjectURL(blob),
+      wIn,
+      hIn,
+    };
+  } finally {
+    await task.destroy();
+  }
+}
+
 async function uploadToBlob(file: File, onProgress: (p: number) => void) {
   const safe = file.name.replace(/[^\w.\-]+/g, "_").slice(-80) || "art.png";
   const res = await upload(`gang-sheets/uploads/${safe}`, file, {
     access: "private",
     handleUploadUrl: "/api/gang-sheet/upload",
-    contentType: file.type || "image/png",
+    contentType: isPdfFile(file) ? "application/pdf" : file.type || "image/png",
     multipart: file.size > 20 * 1024 * 1024,
     onUploadProgress: (e) => onProgress(e.percentage),
   });
@@ -321,14 +360,24 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
   // ---------- assets
   const onFiles = useCallback(async (files: FileList | File[]) => {
     for (const file of Array.from(files)) {
-      if (!/^image\/(png|jpeg|webp|svg\+xml|tiff)$/.test(file.type)) { setMessage(`${file.name}: use PNG, JPG, WEBP or SVG.`); continue; }
+      const pdf = isPdfFile(file);
+      if (!pdf && !/^image\/(png|jpeg|webp|svg\+xml|tiff)$/.test(file.type)) { setMessage(`${file.name}: use PNG, PDF, SVG, JPG or WEBP.`); continue; }
       const id = uid();
-      const previewUrl = URL.createObjectURL(file);
-      let info;
-      try { info = await inspectImage(file, previewUrl); } catch { setMessage(`Couldn't open ${file.name}.`); continue; }
-      const defW = info.isVector ? 4 : Math.min(SHEET_WIDTH_IN - 0.5, Math.max(0.5, info.pxW / DPI));
+      let info, previewUrl: string, defW: number;
+      try {
+        if (pdf) {
+          const p = await inspectPdf(file);
+          previewUrl = p.previewUrl;
+          info = { pxW: p.pxW, pxH: p.pxH, isVector: true, hasTransparency: p.hasTransparency };
+          defW = Math.min(SHEET_WIDTH_IN - 0.5, p.wIn); // PDFs start at their artboard size
+        } else {
+          previewUrl = URL.createObjectURL(file);
+          info = await inspectImage(file, previewUrl);
+          defW = info.isVector ? 4 : Math.min(SHEET_WIDTH_IN - 0.5, Math.max(0.5, info.pxW / DPI));
+        }
+      } catch { setMessage(`Couldn't open ${file.name}.`); continue; }
       const asset: LocalAsset = {
-        id, name: file.name, url: "", contentType: file.type, ...info, previewUrl,
+        id, name: file.name, url: "", contentType: pdf ? "application/pdf" : file.type, ...info, previewUrl,
         status: "uploading", progress: 0, addW: String(round3(Math.min(defW, 11.5))), addQty: "1",
       };
       setAssets((a) => [...a, asset]);
@@ -478,8 +527,8 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
             className="cursor-pointer rounded-xl border-2 border-dashed border-admin-ink/20 bg-admin-bg/60 px-4 py-6 text-center hover:border-admin-accent"
           >
             <p className="font-semibold">Drop files or click to upload</p>
-            <p className="mt-1 text-xs text-admin-ink/60">PNG with a transparent background works best. JPG, WEBP and SVG also work.</p>
-            <input ref={fileRef} type="file" multiple accept="image/png,image/jpeg,image/webp,image/svg+xml" className="hidden" onChange={(e) => { if (e.target.files) onFiles(e.target.files); e.target.value = ""; }} />
+            <p className="mt-1 text-xs text-admin-ink/60">PNG with a transparent background or vector PDF work best. SVG, JPG and WEBP also work.</p>
+            <input ref={fileRef} type="file" multiple accept="image/png,application/pdf,.pdf,image/svg+xml,image/jpeg,image/webp" className="hidden" onChange={(e) => { if (e.target.files) onFiles(e.target.files); e.target.value = ""; }} />
           </div>
           {assets.length > 0 && (
             <ul className="mt-3 space-y-3">
@@ -779,12 +828,22 @@ function UploadMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConf
   const ref = useRef<HTMLInputElement>(null);
 
   async function onFile(f: File) {
-    if (!/^image\/(png|jpeg|tiff|webp)$/.test(f.type)) { alert("Upload a PNG (recommended), JPG, TIFF or WEBP."); return; }
-    const previewUrl = URL.createObjectURL(f);
-    let info;
-    try { info = await inspectImage(f, previewUrl); } catch { return; }
-    const dpiMeta = await readPngDpi(f);
-    const asset = { id: uid(), name: f.name, url: "", contentType: f.type, ...info, previewUrl };
+    const pdf = isPdfFile(f);
+    if (!pdf && !/^image\/(png|jpeg|tiff|webp)$/.test(f.type)) { alert("Upload a PNG or PDF (recommended), JPG, TIFF or WEBP."); return; }
+    let info, previewUrl: string, dpiMeta: number | null;
+    try {
+      if (pdf) {
+        const p = await inspectPdf(f);
+        previewUrl = p.previewUrl;
+        info = { pxW: p.pxW, pxH: p.pxH, isVector: true, hasTransparency: p.hasTransparency };
+        dpiMeta = DPI; // pxW is the artboard width at 300 PPI, so actual size = artboard size
+      } else {
+        previewUrl = URL.createObjectURL(f);
+        info = await inspectImage(f, previewUrl);
+        dpiMeta = await readPngDpi(f);
+      }
+    } catch { alert(`Couldn't open ${f.name}.`); return; }
+    const asset = { id: uid(), name: f.name, url: "", contentType: pdf ? "application/pdf" : f.type, ...info, previewUrl };
     setFile({ asset, dpiMeta, status: "uploading", progress: 0 });
     setManualLen(null);
     setScaleUp(false);
@@ -802,7 +861,7 @@ function UploadMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConf
   const canScaleUp = !!a && naturalW < SHEET_WIDTH_IN - 0.05;
   const widthIn = !a ? SHEET_WIDTH_IN : tooWide || (scaleUp && canScaleUp) ? SHEET_WIDTH_IN : naturalW;
   const lenIn = a ? (a.pxH / a.pxW) * widthIn : 0;
-  const effDpi = a ? a.pxW / widthIn : 0;
+  const effDpi = a ? (a.isVector ? Infinity : a.pxW / widthIn) : 0;
   const fit = a ? sizeFor(sizes, lenIn - 0.5) : null;
   const size = sizes.find((s) => s.lengthIn === manualLen) ?? fit ?? sizes[0];
   const issues: { level: "error" | "warn"; message: string }[] = [];
@@ -826,20 +885,22 @@ function UploadMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConf
           <div onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); if (e.dataTransfer.files[0]) onFile(e.dataTransfer.files[0]); }} onClick={() => ref.current?.click()}
             className="cursor-pointer rounded-xl border-2 border-dashed border-admin-ink/20 bg-admin-bg/60 px-4 py-6 text-center hover:border-admin-accent">
             <p className="font-semibold">{a ? "Replace file" : "Drop your sheet or click to upload"}</p>
-            <p className="mt-1 text-xs text-admin-ink/60">PNG at {RECOMMENDED_PPI} PPI with a transparent background, up to 24&quot; wide (7200px) and {MAX_LENGTH_IN}&quot; long. It prints at its actual size.</p>
-            <input ref={ref} type="file" accept="image/png,image/jpeg,image/tiff,image/webp" className="hidden" onChange={(e) => { if (e.target.files?.[0]) onFile(e.target.files[0]); e.target.value = ""; }} />
+            <p className="mt-1 text-xs text-admin-ink/60">PDF (vector) or PNG at {RECOMMENDED_PPI} PPI with a transparent background, up to 24&quot; wide and {MAX_LENGTH_IN}&quot; long. It prints at its actual size.</p>
+            <input ref={ref} type="file" accept="image/png,application/pdf,.pdf,image/jpeg,image/tiff,image/webp" className="hidden" onChange={(e) => { if (e.target.files?.[0]) onFile(e.target.files[0]); e.target.value = ""; }} />
           </div>
           {a && (
             <div className="mt-3 text-sm space-y-1">
               <p className="font-semibold truncate">{a.name}</p>
-              <p className="text-admin-ink/70">{a.pxW}×{a.pxH}px{file?.dpiMeta ? ` at ${file.dpiMeta} PPI` : ""} → prints {round3(widthIn).toFixed(1)}&quot; × {lenIn.toFixed(1)}&quot;</p>
+              <p className="text-admin-ink/70">
+                {a.isVector ? `Vector PDF, ${naturalW.toFixed(1)}" × ${((a.pxH / a.pxW) * naturalW).toFixed(1)}" artboard` : `${a.pxW}×${a.pxH}px${file?.dpiMeta ? ` at ${file.dpiMeta} PPI` : ""}`} → prints {round3(widthIn).toFixed(1)}&quot; × {lenIn.toFixed(1)}&quot;
+              </p>
               {canScaleUp && (
                 <label className="mt-2 flex items-start gap-2 rounded-lg border border-admin-ink/10 bg-admin-bg/60 px-2.5 py-2">
                   <input type="checkbox" className="mt-0.5" checked={scaleUp} onChange={(e) => { setScaleUp(e.target.checked); setManualLen(null); }} />
                   <span>
                     <span className="block font-semibold">Scale up to fill the full 24&quot; width</span>
                     <span className="block text-xs text-admin-ink/60">
-                      Off: prints at actual size, {naturalW.toFixed(1)}&quot; wide. On: {(a.pxW / SHEET_WIDTH_IN).toFixed(0)} PPI at 24&quot; wide.
+                      Off: prints at actual size, {naturalW.toFixed(1)}&quot; wide. On: {a.isVector ? "stays sharp (vector)" : `${(a.pxW / SHEET_WIDTH_IN).toFixed(0)} PPI`} at 24&quot; wide.
                     </span>
                   </span>
                 </label>
@@ -876,9 +937,11 @@ function UploadMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConf
         <div className="mb-2 flex justify-end"><BackgroundPicker value={bg} onChange={setBg} /></div>
         <div className="rounded-xl border border-admin-ink/15 bg-white p-3">
           {a ? (
-            <div className={`mx-auto ${bg === "checker" ? "gs-checker" : ""}`} style={{ maxWidth: 520, ...bgStyle(bg) }}>
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={a.previewUrl} alt="Your sheet" className="block w-full" />
+            <div className="mx-auto border border-dashed border-admin-ink/25" style={{ maxWidth: 520 }} title="24 in sheet width">
+              <div className={bg === "checker" ? "gs-checker" : ""} style={{ width: `${(widthIn / SHEET_WIDTH_IN) * 100}%`, ...bgStyle(bg) }}>
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={a.previewUrl} alt="Your sheet" className="block w-full" />
+              </div>
             </div>
           ) : (
             <p className="py-16 text-center text-admin-ink/50">Your sheet preview shows here.</p>

@@ -12,7 +12,7 @@ export async function POST(req: NextRequest) {
       onBeforeGenerateToken: async (pathname) => {
         if (!pathname.startsWith("gang-sheets/uploads/")) throw new Error("Bad upload path");
         return {
-          allowedContentTypes: ["image/png", "image/jpeg", "image/webp", "image/svg+xml", "image/tiff"],
+          allowedContentTypes: ["image/png", "image/jpeg", "image/webp", "image/svg+xml", "image/tiff", "application/pdf"],
           maximumSizeInBytes: 200 * 1024 * 1024,
           addRandomSuffix: true,
         };

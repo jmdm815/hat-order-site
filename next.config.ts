@@ -3,11 +3,19 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   // The sanmar.com shopping-box robot (lib/sanmar-web.ts) runs headless
   // Chromium; its compressed binary lives outside the JS bundle.
-  serverExternalPackages: ["@sparticuz/chromium", "puppeteer-core"],
+  serverExternalPackages: ["@sparticuz/chromium", "puppeteer-core", "pdfjs-dist", "@napi-rs/canvas"],
   outputFileTracingIncludes: {
     "/api/admin/sanmar-web/**": ["./node_modules/@sparticuz/chromium/bin/**/*"],
     "/api/admin/sanmar-order/send-to-box": ["./node_modules/@sparticuz/chromium/bin/**/*"],
     "/api/admin/sanmar-order/box": ["./node_modules/@sparticuz/chromium/bin/**/*"],
+    // PDF gang sheets / designs: pdf.js (worker, fonts, cmaps) + native canvas
+    "/api/gang-sheet/**": [
+      "./node_modules/pdfjs-dist/legacy/build/**/*",
+      "./node_modules/pdfjs-dist/standard_fonts/**/*",
+      "./node_modules/pdfjs-dist/cmaps/**/*",
+      "./node_modules/pdfjs-dist/wasm/**/*",
+      "./node_modules/@napi-rs/canvas*/**/*",
+    ],
   },
   images: {
     remotePatterns: [
