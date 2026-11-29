@@ -510,6 +510,45 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
     setSelectedIds([]);
   }
 
+  // ---------- fill: as many copies of one design as fit on a sheet size
+  const nextSize = sizes.find((x) => x.lengthIn > size.lengthIn) ?? null;
+  // The design the toolbar Fill buttons use: the selected design, or the only one uploaded.
+  const fillAsset = (() => {
+    const ids = new Set(selItems.map((i) => i.assetId));
+    if (ids.size === 1) return assetsById.get([...ids][0]) ?? null;
+    return assets.length === 1 ? assets[0] : null;
+  })();
+  function fillSheet(a: LocalAsset, target: SheetSize) {
+    const s = copySize(a);
+    if (!s) return;
+    // Only this design on the sheet: start over and fill the whole sheet.
+    // Other designs too: keep them and fill the open space below them.
+    const onlyThis = items.every((i) => i.assetId === a.id);
+    const base = onlyThis ? [] : items;
+    const y0 = base.length ? round3(usedLength(base) + gap) : 0;
+    const opts: { w: number; h: number; rot: Rotation }[] = [{ w: s.w, h: s.h, rot: s.rot }];
+    if (s.h <= SHEET_WIDTH_IN) opts.push({ w: s.h, h: s.w, rot: ((s.rot + 90) % 360) as Rotation });
+    let best: { w: number; h: number; rot: Rotation; cols: number; rows: number } | null = null;
+    for (const o of opts) {
+      const cols = Math.floor((SHEET_WIDTH_IN + gap + 1e-6) / (o.w + gap));
+      const rows = Math.floor((target.lengthIn - y0 + gap + 1e-6) / (o.h + gap));
+      if (cols > 0 && rows > 0 && (!best || cols * rows > best.cols * best.rows)) best = { ...o, cols, rows };
+    }
+    if (!best) {
+      setMessage(nextSize && target.lengthIn < nextSize.lengthIn ? `No more room on the ${target.label} sheet. Try Fill next size.` : `No more room on the ${target.label} sheet.`);
+      return;
+    }
+    const added: SheetItem[] = [];
+    for (let r = 0; r < best.rows; r++)
+      for (let c = 0; c < best.cols; c++)
+        added.push({ id: uid(), assetId: a.id, x: round3(c * (best.w + gap)), y: round3(y0 + r * (best.h + gap)), w: best.w, h: best.h, rot: best.rot });
+    commit([...base, ...added]);
+    setAutoSize(false);
+    setManualLen(target.lengthIn);
+    setSelectedIds([]);
+    setMessage(null);
+  }
+
   // ---------- arranging
   const arrange = (g = gap) => { if (items.length) { commit(packWithGroups(items, g, uid)); setSelectedIds([]); } };
 
@@ -755,6 +794,10 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
                           />
                         </label>
                         <button onClick={() => removeAsset(a.id)} className="gs-btn h-[38px] text-red-700" aria-label={`Remove ${a.name}`}>Remove</button>
+                        <div className="col-span-2 flex flex-wrap gap-1.5">
+                          <button onClick={() => fillSheet(a, size)} className="gs-btn text-xs" title={`As many copies as fit on the ${size.label} sheet`}>Fill {size.label}</button>
+                          {nextSize && <button onClick={() => fillSheet(a, nextSize)} className="gs-btn text-xs" title={`Move up to the ${nextSize.label} sheet and fill it`}>Fill {nextSize.label} · {money(nextSize.price)}</button>}
+                        </div>
                         <p className="col-span-2 flex flex-wrap items-center gap-1.5 text-[11px] text-admin-ink/60">
                           {w > 0 && <PpiBadge ppi={a.isVector ? Infinity : a.pxW / w} />}
                           {a.isVector ? "Vector: sharp at any size" : `${a.pxW}×${a.pxH}px · sharp up to ${maxSharp!.toFixed(1)}" wide at ${RECOMMENDED_PPI} PPI, ${(a.pxW / MIN_PPI).toFixed(1)}" at ${MIN_PPI}`}
@@ -882,6 +925,26 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
 
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
             <button onClick={() => arrange()} disabled={!items.length} className="gs-btn-primary" title="Re-pack every design (groups stay together) with the spacing below">Auto-arrange</button>
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => fillAsset && fillSheet(fillAsset, size)}
+                disabled={!fillAsset}
+                className="gs-btn"
+                title={fillAsset ? `Fill the ${size.label} sheet with ${fillAsset.name}` : "Select a design on the sheet to fill with it"}
+              >
+                Fill sheet
+              </button>
+              {nextSize && (
+                <button
+                  onClick={() => fillAsset && fillSheet(fillAsset, nextSize)}
+                  disabled={!fillAsset}
+                  className="gs-btn"
+                  title={fillAsset ? `Move up to ${nextSize.label} (${money(nextSize.price)}) and fill it with ${fillAsset.name}` : "Select a design on the sheet to fill with it"}
+                >
+                  Fill next size ↑
+                </button>
+              )}
+            </div>
             <label className="flex min-w-[220px] flex-1 items-center gap-2">
               <span className="whitespace-nowrap font-semibold">Scale all</span>
               <input
@@ -929,6 +992,12 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
             </span>
           </div>
 
+          {message && (
+            <p className="flex items-center justify-between gap-2 rounded-lg bg-blue-50 px-2.5 py-1.5 text-xs text-blue-900" role="status">
+              {message}
+              <button onClick={() => setMessage(null)} className="font-bold" aria-label="Dismiss">×</button>
+            </p>
+          )}
           {gap < TIGHT_GAP_IN && items.length > 1 && (
             <p className="rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs text-amber-900">Spacing under {TIGHT_GAP_IN}&quot; is tight. Check that designs don&apos;t touch and have room to be cut apart.</p>
           )}
