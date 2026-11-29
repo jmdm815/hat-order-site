@@ -460,3 +460,79 @@ export async function sendOrderAdminNotification(order: OrderEmailSummary): Prom
     console.error("sendOrderAdminNotification: failed to send", err);
   }
 }
+
+// ---------------------------------------------------------------------------
+// Website shop order (standalone/jm-site /checkout), to the shop's inbox only.
+export type ShopOrderNotification = {
+  ref: string;
+  demo: boolean;
+  name: string;
+  email: string;
+  phone: string;
+  fulfillment: "ship" | "pickup";
+  address?: { line1: string; line2: string; city: string; state: string; zip: string };
+  notes: string;
+  lines: { name: string; qty: number; cents: number; link?: string }[];
+  subtotalCents: number;
+  shippingCents: number;
+  taxCents: number;
+  totalCents: number;
+};
+
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+const cents = (c: number) => money(c / 100);
+
+export async function sendShopOrderNotification(o: ShopOrderNotification): Promise<void> {
+  if (!isEmailConfigured()) {
+    console.warn("sendShopOrderNotification: RESEND_API_KEY / ADMIN_NOTIFICATION_EMAIL not set, skipping email");
+    return;
+  }
+  const how = o.fulfillment === "pickup" ? "Pickup in Rosenberg" : "Ship";
+  const addr = o.address ? [o.address.line1, o.address.line2, `${o.address.city}, ${o.address.state} ${o.address.zip}`].filter(Boolean) : [];
+  const subject = `${o.demo ? "[TEST] " : ""}New website order ${o.ref} (${cents(o.totalCents)}) · ${how}`;
+  const rows = o.lines
+    .map(
+      (l) =>
+        `<tr><td style="padding:4px 0">${esc(l.name)} × ${l.qty}${l.link ? `<br><a href="${esc(l.link)}" style="color:#1a56cd;font-size:13px">Print file</a>` : ""}</td><td style="padding:4px 0;text-align:right">${cents(l.cents)}</td></tr>`
+    )
+    .join("");
+  const html = `
+    <div style="font-family: Helvetica, Arial, sans-serif; color: #1a2332; max-width: 520px;">
+      <h2 style="margin:0 0 4px">${o.demo ? "Test order (not charged)" : "New website order, paid"}</h2>
+      <p style="margin:0 0 16px;color:#666">${esc(o.name)} · ${esc(o.email)} · ${esc(o.phone)}</p>
+      <p style="margin:0 0 12px"><b>${how}</b>${addr.length ? `<br>${addr.map(esc).join("<br>")}` : ""}</p>
+      ${o.notes ? `<p style="margin:0 0 12px;font-style:italic">“${esc(o.notes)}”</p>` : ""}
+      <table style="width:100%;border-collapse:collapse;font-size:14px">
+        ${rows}
+        <tr><td style="padding:4px 0;color:#666;border-top:1px solid #eee">Subtotal</td><td style="padding:4px 0;text-align:right;border-top:1px solid #eee">${cents(o.subtotalCents)}</td></tr>
+        <tr><td style="padding:4px 0;color:#666">Shipping</td><td style="padding:4px 0;text-align:right">${cents(o.shippingCents)}</td></tr>
+        <tr><td style="padding:4px 0;color:#666">Sales tax</td><td style="padding:4px 0;text-align:right">${cents(o.taxCents)}</td></tr>
+        <tr><td style="padding:6px 0;font-weight:bold">Total</td><td style="padding:6px 0;text-align:right;font-weight:bold">${cents(o.totalCents)}</td></tr>
+      </table>
+      <p style="margin:16px 0 0;font-size:13px;color:#666">Order ${esc(o.ref)}. It's in Square under Orders.</p>
+    </div>`.trim();
+  const text = [
+    `${o.demo ? "TEST order (not charged)" : "New website order, paid"}: ${o.ref}`,
+    `${o.name} · ${o.email} · ${o.phone}`,
+    how,
+    ...addr,
+    o.notes ? `Notes: ${o.notes}` : "",
+    "",
+    ...o.lines.map((l) => `${l.name} × ${l.qty}: ${cents(l.cents)}${l.link ? `\n  Print file: ${l.link}` : ""}`),
+    "",
+    `Subtotal ${cents(o.subtotalCents)} · Shipping ${cents(o.shippingCents)} · Tax ${cents(o.taxCents)}`,
+    `Total ${cents(o.totalCents)}`,
+  ].join("\n");
+  try {
+    const { error } = await getResendClient().emails.send({
+      from: process.env.EMAIL_FROM ?? "JM Digital Media <onboarding@resend.dev>",
+      to: process.env.ADMIN_NOTIFICATION_EMAIL as string,
+      subject,
+      html,
+      text,
+    });
+    if (error) console.error("sendShopOrderNotification: Resend returned an error", error);
+  } catch (err) {
+    console.error("sendShopOrderNotification: failed to send", err);
+  }
+}

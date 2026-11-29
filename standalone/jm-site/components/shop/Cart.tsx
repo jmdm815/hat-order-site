@@ -3,7 +3,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { cleanCart, cleanSheets, money, priceCart, shop, type CartItem, type Fulfillment, type SheetLine } from "@/shop/pricing";
 
-const CHECKOUT_URL = process.env.NEXT_PUBLIC_SHOP_CHECKOUT_URL || "https://hat-order-site.vercel.app/api/shop/checkout";
 const KEY = "jm-cart-v1";
 const DESIGNER_ORIGIN = new URL(process.env.NEXT_PUBLIC_GANG_SHEET_URL || "https://hat-order-site.vercel.app/gang-sheet").origin;
 
@@ -127,8 +126,6 @@ export function CartButton() {
 
 function CartDrawer() {
   const { items, sheets, setSheetQty, removeSheet, fulfillment, setFulfillment, open, setOpen, setQty, remove } = useCart();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
   const panel = useRef<HTMLDivElement>(null);
   const priced = priceCart(items, fulfillment, sheets);
 
@@ -145,24 +142,6 @@ function CartDrawer() {
       prev?.focus();
     };
   }, [open, setOpen]);
-
-  async function checkout() {
-    setBusy(true);
-    setError("");
-    try {
-      const res = await fetch(CHECKOUT_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ items, sheets, fulfillment }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.url) throw new Error(data.error || "Checkout isn't available right now.");
-      window.location.href = data.url;
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Checkout isn't available right now.");
-      setBusy(false);
-    }
-  }
 
   return (
     <div className={open ? "drawer-wrap open" : "drawer-wrap"} aria-hidden={!open}>
@@ -270,15 +249,10 @@ function CartDrawer() {
               </div>
             </dl>
 
-            {error && (
-              <p className="form-error" role="alert">
-                {error}
-              </p>
-            )}
-            <button className="btn btn-red checkout-btn" onClick={checkout} disabled={busy}>
-              {busy ? "Opening secure checkout…" : "Check out"}
-            </button>
-            <p className="secure-note">You'll pay on Square's secure checkout page.{fulfillment === "ship" ? " You'll enter your shipping address there." : ""}</p>
+            <a className="btn btn-red checkout-btn" href="/checkout" onClick={() => setOpen(false)}>
+              Check out
+            </a>
+            <p className="secure-note">Secure card checkout on the next page.</p>
           </>
         )}
       </div>

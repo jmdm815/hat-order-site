@@ -329,7 +329,6 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
   const [cartBusy, setCartBusy] = useState(false);
   const [cartError, setCartError] = useState<string | null>(null);
   const [cartAdded, setCartAdded] = useState<string | null>(null);
-  const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [openAssets, setOpenAssets] = useState<Set<string>>(new Set()); // design cards pinned open (tap on touch screens)
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -1040,9 +1039,6 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
               <span className="w-8 text-center font-bold tabular-nums">{sheetQty}</span>
               <button className="gs-btn h-10 w-9 !px-0" onClick={() => setSheetQty((q) => Math.min(50, q + 1))} aria-label="One more sheet">+</button>
             </div>
-            {config.embed && (
-              <button className="gs-btn h-11 px-3 font-semibold sm:px-4" onClick={() => setCheckoutOpen(true)} disabled={!canOrder}>Check out<span className="hidden sm:inline"> now</span></button>
-            )}
             <button className="gs-btn-primary h-11 flex-1 whitespace-nowrap px-5 text-base disabled:cursor-not-allowed disabled:opacity-50 sm:flex-none" onClick={addToCart} disabled={!canOrder || cartBusy}>
               {cartBusy ? "Saving your sheet…" : `Add to cart · ${money(size.price * sheetQty)}`}
             </button>
@@ -1052,26 +1048,6 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
         {cartAdded && !config.embed && <p className="mt-1 text-sm text-emerald-700" role="status">{cartAdded} added to your cart.</p>}
       </div>
 
-      {checkoutOpen && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-[#0f172a]/50 p-4" onClick={(e) => e.target === e.currentTarget && setCheckoutOpen(false)}>
-          <div role="dialog" aria-modal="true" aria-label="Check out" className="relative max-h-[92vh] w-full max-w-md overflow-y-auto rounded-2xl">
-            <button onClick={() => setCheckoutOpen(false)} className="absolute right-3 top-3 z-10 grid h-9 w-9 place-items-center rounded-lg text-admin-ink/60 hover:bg-admin-ink/5" aria-label="Close checkout">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
-            </button>
-        <Checkout
-          step={0}
-          initialQty={sheetQty}
-          config={config}
-          size={size}
-          issues={issues}
-          disabled={!items.length || blocking.length > 0 || uploading || failedUpload || used > MAX_LENGTH_IN}
-          disabledReason={!items.length ? "Add a design to the sheet." : uploading ? "Waiting for uploads to finish…" : failedUpload ? "A design failed to upload. Remove it and upload again." : blocking[0]?.message}
-          message={message}
-          submit={submitSheet}
-        />
-          </div>
-        </div>
-      )}
     </div>
   );
 }
@@ -1522,39 +1498,19 @@ function Checkout(props: {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [notes, setNotes] = useState("");
-  const [fulfillment, setFulfillment] = useState<"ship" | "pickup">("ship");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const q = Math.max(1, Math.min(50, Math.floor(Number(qty) || 1)));
   const sub = size.price * q;
-  const ship = config.embed && fulfillment === "ship" ? config.shippingPerOrder : 0;
-  const tax = config.embed ? Math.round(sub * config.taxRatePercent) / 100 : 0;
-  const total = sub + ship + tax;
 
-  async function go(kind: "cart" | "checkout" = "checkout") {
+  async function go() {
     setBusy(true); setError(null);
     try {
       const res = await submit(q, { name, email, notes });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Something went wrong.");
-      if (kind === "cart") {
-        sendToCart(config, data, q);
-        setBusy(false);
-        return;
-      }
-      if (config.embed) {
-        const co = await fetch(`/api/gang-sheet/${data.id}/checkout`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ fulfillment, site: config.site }),
-        });
-        const cd = await co.json().catch(() => ({}));
-        if (!co.ok || !cd.url) throw new Error(cd.error || "Checkout isn't available right now.");
-        if (window.parent !== window) window.parent.postMessage({ type: "jm-gs-checkout", url: cd.url }, config.site || "*");
-        else window.location.href = cd.url;
-        return;
-      }
       sendToCart(config, data, q);
+      setBusy(false);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Something went wrong.");
       setBusy(false);
@@ -1562,7 +1518,7 @@ function Checkout(props: {
   }
 
   return (
-    <Card title={`${step ? `${step}. ` : ""}${config.embed ? "Check out" : "Add to cart"}`}>
+    <Card title={`${step ? `${step}. ` : ""}Add to cart`}>
       {issues.length > 0 && (
         <ul className="mb-3 space-y-1.5 text-sm">
           {issues.slice(0, 6).map((i, k) => (
@@ -1572,54 +1528,28 @@ function Checkout(props: {
         </ul>
       )}
       {message && <p className="mb-3 rounded-lg bg-amber-50 px-2.5 py-1.5 text-sm text-amber-900">{message}</p>}
-      <div className="grid grid-cols-2 gap-2">
+      {!config.embed && <div className="grid grid-cols-2 gap-2">
         <label className="text-xs text-admin-ink/70">Your name<input className="gs-input" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" /></label>
         <label className="text-xs text-admin-ink/70">Email<input className="gs-input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" /></label>
-      </div>
+      </div>}
       <label className="mt-2 block text-xs text-admin-ink/70">Notes for us (optional)<textarea className="gs-input" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} /></label>
       <label className="mt-3 block text-xs text-admin-ink/70">Copies of this sheet
         <input inputMode="numeric" className="gs-input !w-24" value={qty} onChange={(e) => setQty(e.target.value)} />
       </label>
 
-      {config.embed && (
-        <fieldset className="mt-3 grid gap-2">
-          <legend className="mb-1 text-xs font-semibold text-admin-ink/70">How do you want it?</legend>
-          {(["ship", "pickup"] as const).map((f) => (
-            <label key={f} className={`flex cursor-pointer items-start gap-2 rounded-xl border-2 px-3 py-2 text-sm ${fulfillment === f ? "border-[#1d2b4f] bg-[#1d2b4f]/[0.04]" : "border-admin-ink/10"}`}>
-              <input type="radio" name="gs-fulfil" checked={fulfillment === f} onChange={() => setFulfillment(f)} className="mt-1 accent-[#1d2b4f]" />
-              <span className="flex-1">
-                <span className="block font-semibold">{f === "ship" ? "Ship it" : "Pickup in Rosenberg, TX"}</span>
-                <span className="block text-xs text-admin-ink/60">{f === "ship" ? "Ships in 3 to 5 business days." : config.pickupNote}</span>
-              </span>
-              <span className="font-semibold tabular-nums">{money(f === "ship" ? config.shippingPerOrder : 0)}</span>
-            </label>
-          ))}
-        </fieldset>
-      )}
 
       <dl className="mt-3 space-y-1 border-t border-admin-ink/10 pt-3 text-sm">
         <div className="flex justify-between"><dt className="text-admin-ink/60">{size.label} × {q}</dt><dd className="tabular-nums">{money(sub)}</dd></div>
-        {config.embed && (
-          <>
-            <div className="flex justify-between"><dt className="text-admin-ink/60">{fulfillment === "ship" ? "Shipping" : "Pickup"}</dt><dd className="tabular-nums">{money(ship)}</dd></div>
-            <div className="flex justify-between"><dt className="text-admin-ink/60">Sales tax ({config.taxRatePercent}%)</dt><dd className="tabular-nums">{money(tax)}</dd></div>
-          </>
-        )}
-        <div className="flex justify-between pt-1 text-lg font-extrabold"><dt>Total</dt><dd className="tabular-nums">{money(config.embed ? total : sub)}</dd></div>
+        <div className="flex justify-between pt-1 text-lg font-extrabold"><dt>Sheet total</dt><dd className="tabular-nums">{money(sub)}</dd></div>
       </dl>
-      <button onClick={() => go("checkout")} disabled={disabled || busy} className="gs-btn-primary mt-3 w-full py-3 text-base disabled:cursor-not-allowed disabled:opacity-50">
-        {busy ? (config.embed ? "Working on it…" : "Saving your sheet…") : config.embed ? "Check out now" : "Add to cart"}
+      <button onClick={go} disabled={disabled || busy} className="gs-btn-primary mt-3 w-full py-3 text-base disabled:cursor-not-allowed disabled:opacity-50">
+        {busy ? "Saving your sheet…" : `Add to cart · ${money(sub)}`}
       </button>
-      {config.embed && (
-        <button onClick={() => go("cart")} disabled={disabled || busy} className="gs-btn mt-2 w-full py-2.5 font-semibold disabled:cursor-not-allowed disabled:opacity-50">
-          Add to cart and keep shopping
-        </button>
-      )}
       {disabled && disabledReason && <p className="mt-2 text-xs text-admin-ink/60">{disabledReason}</p>}
       {error && <p className="mt-2 text-sm text-red-700">{error}</p>}
       <p className="mt-2 text-[11px] text-admin-ink/50">
         {config.embed
-          ? `You'll pay on Square's secure checkout page${fulfillment === "ship" ? " and enter your shipping address there" : ""}. Your print file is saved with your order.`
+          ? "Shipping or pickup and payment are on the checkout page. Your print file is saved with your order."
           : "You'll finish checkout on buyjmmedia.com. Your print file is saved with your order."}
       </p>
     </Card>

@@ -9,6 +9,7 @@ export default async function ThanksPage({ searchParams }: { searchParams: Promi
   const q = await searchParams;
   const demo = q.demo === "1";
   const pickup = q.f === "pickup";
+  const ref = q.ref && /^WEB-[A-Z0-9]{8}$/.test(q.ref) ? q.ref : null;
   const orderId = q.orderId;
   return (
     <>
@@ -21,13 +22,13 @@ export default async function ThanksPage({ searchParams }: { searchParams: Promi
             <p className="lede">This was a test checkout. Online payments aren't switched on for this preview, so nothing was charged.</p>
           ) : (
             <p className="lede">
-              Square has emailed your receipt.{" "}
+              Your payment went through and we have your order.{" "}
               {pickup
                 ? "We'll text you when your order is ready to pick up at 815 2nd St, Rosenberg."
                 : "We'll email you the tracking number when your order ships."}
             </p>
           )}
-          {orderId && <p className="muted order-ref">Order reference: {orderId.slice(0, 12)}</p>}
+          {ref ? <p className="muted order-ref">Order number: {ref}</p> : orderId && <p className="muted order-ref">Order reference: {orderId.slice(0, 12)}</p>}
           <p className="thanks-help">
             Questions? Text <a href="sms:+12813441772">281-344-1772</a> or email <a href="mailto:purchasing@buyjmmedia.com">purchasing@buyjmmedia.com</a>.
           </p>
