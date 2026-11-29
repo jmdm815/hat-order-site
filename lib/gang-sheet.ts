@@ -57,6 +57,7 @@ export type SheetItem = {
   w: number; // inches, size of the box as placed (after rotation)
   h: number;
   rot: Rotation;
+  groupId?: string; // copies grouped in the designer move, align and pack as one block
 };
 
 export type SheetCustomer = { name?: string; email?: string; phone?: string; notes?: string };
@@ -123,6 +124,48 @@ export function findOpenSpot(items: SheetItem[], w: number, h: number, gap: numb
   return { x: 0, y: round3(limitY) };
 }
 
+/** Bounding box of a set of items. */
+export function boundsOf(items: SheetItem[]) {
+  const x = Math.min(...items.map((i) => i.x)), y = Math.min(...items.map((i) => i.y));
+  const r = Math.max(...items.map((i) => i.x + i.w)), b = Math.max(...items.map((i) => i.y + i.h));
+  return { x, y, w: r - x, h: b - y };
+}
+
+/**
+ * Auto-arrange that keeps groups intact: each group is packed as one fixed
+ * block (never rotated) and its copies keep their positions inside it.
+ * Ungrouped copies pack individually. `scale` resizes everything first.
+ */
+export function packWithGroups(all: SheetItem[], gap: number, newId: () => string, scale = 1): SheetItem[] {
+  const groups = new Map<string, SheetItem[]>();
+  const reqs: PackRequest[] = [];
+  for (const it of all) {
+    if (it.groupId) {
+      const g = groups.get(it.groupId) ?? [];
+      g.push(it);
+      groups.set(it.groupId, g);
+      continue;
+    }
+    const sideways = it.rot % 180 !== 0;
+    let w = (sideways ? it.h : it.w) * scale, h = (sideways ? it.w : it.h) * scale;
+    const over = Math.min(w, h) / SHEET_WIDTH_IN; // must fit across the sheet one way or the other
+    if (over > 1) { w /= over; h /= over; }
+    reqs.push({ assetId: it.assetId, w: round3(w), h: round3(h), rot: 0 });
+  }
+  const members = new Map<string, SheetItem[]>();
+  for (const [gid, mem] of groups) {
+    const b = boundsOf(mem);
+    let f = scale;
+    if (b.w * f > SHEET_WIDTH_IN) f = SHEET_WIDTH_IN / b.w;
+    members.set(gid, mem.map((m) => ({ ...m, x: (m.x - b.x) * f, y: (m.y - b.y) * f, w: m.w * f, h: m.h * f })));
+    reqs.push({ assetId: `__group:${gid}`, w: round3(b.w * f), h: round3(b.h * f), rot: 0, fixed: true });
+  }
+  return packItems(reqs, gap, newId).flatMap((p) => {
+    if (!p.assetId.startsWith("__group:")) return [p];
+    return (members.get(p.assetId.slice(8)) ?? []).map((m) => ({ ...m, x: round3(p.x + m.x), y: round3(p.y + m.y), w: round3(m.w), h: round3(m.h) }));
+  });
+}
+
 /** Bottom edge of the lowest item (inches). */
 export function usedLength(items: SheetItem[]) {
   return items.reduce((m, it) => Math.max(m, it.y + it.h), 0);
@@ -134,7 +177,7 @@ export function sizeFor(sizes: SheetSize[], needIn: number): SheetSize | null {
 }
 
 // ---------------------------------------------------------------- packing
-export type PackRequest = { assetId: string; w: number; h: number; rot?: Rotation; key?: string };
+export type PackRequest = { assetId: string; w: number; h: number; rot?: Rotation; key?: string; fixed?: boolean /* never rotate (grouped blocks) */ };
 
 /**
  * Shelf packer: tallest pieces first, left to right across the 24" width,
@@ -147,7 +190,7 @@ export function packItems(reqs: PackRequest[], gap = DEFAULT_GAP_IN, newId: () =
     let { w, h } = r;
     let rot: Rotation = r.rot ?? 0;
     // Keep long side horizontal when it helps rows stay short, but never exceed 24".
-    if (w > W + 1e-6 && h <= W) { [w, h] = [h, w]; rot = ((rot + 90) % 360) as Rotation; }
+    if (!r.fixed && w > W + 1e-6 && h <= W) { [w, h] = [h, w]; rot = ((rot + 90) % 360) as Rotation; }
     return { ...r, w, h, rot };
   });
   pieces.sort((a, b) => b.h - a.h || b.w - a.w);
@@ -160,7 +203,7 @@ export function packItems(reqs: PackRequest[], gap = DEFAULT_GAP_IN, newId: () =
     if (!shelf) {
       // Try rotated into an existing shelf.
       const rw = p.h, rh = p.w;
-      const rs = rw <= W ? shelves.find((s) => rh <= s.h + 1e-6 && s.x + rw <= W + 1e-6) : undefined;
+      const rs = !p.fixed && rw <= W ? shelves.find((s) => rh <= s.h + 1e-6 && s.x + rw <= W + 1e-6) : undefined;
       if (rs) {
         placed.push({ id: newId(), assetId: p.assetId, x: round3(rs.x), y: round3(rs.y), w: rw, h: rh, rot: ((p.rot + 90) % 360) as Rotation });
         rs.x += rw + gap;

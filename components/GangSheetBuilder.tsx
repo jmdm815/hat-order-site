@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { upload } from "@vercel/blob/client";
 import {
   DEFAULT_GAP_IN, DPI, MAX_LENGTH_IN, MIN_PPI, RECOMMENDED_PPI, SHEET_WIDTH_IN, SHOPIFY_STORE,
-  checkSheet, effectiveDpi, findOpenSpot, packItems, ppiLevel, rotatedBox, round3, sizeFor, usedLength,
+  boundsOf, checkSheet, effectiveDpi, findOpenSpot, packWithGroups, ppiLevel, round3, sizeFor, usedLength,
   type PpiLevel, type Rotation, type SheetAsset, type SheetItem, type SheetSize,
 } from "@/lib/gang-sheet";
 
@@ -301,17 +301,39 @@ export default function GangSheetBuilder({ embed = false, initialMode = "build",
 
 // ===========================================================================
 // Build mode
+function IconBtn({ label, onClick, disabled, children }: { label: string; onClick: () => void; disabled?: boolean; children: React.ReactNode }) {
+  return (
+    <button className="gs-btn h-9 w-9 !px-0 grid place-items-center" onClick={onClick} disabled={disabled} aria-label={label} title={label}>
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinejoin="round" aria-hidden="true">{children}</svg>
+    </button>
+  );
+}
+
+type Unit = { key: string; ids: string[] }; // a group, or one ungrouped copy
+const unitKey = (it: SheetItem) => it.groupId ?? it.id;
+const ADV_KEY = "jm-gs-advanced";
+
 function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfig }) {
   const [bg, setBg] = useState("checker");
   const [assets, setAssets] = useState<LocalAsset[]>([]);
   const [items, setItems] = useState<SheetItem[]>([]);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [autoSize, setAutoSize] = useState(true);
   const [manualLen, setManualLen] = useState(sizes[0].lengthIn);
   const [gap, setGap] = useState(DEFAULT_GAP_IN);
   const [zoom, setZoom] = useState(1);
   const [message, setMessage] = useState<string | null>(null);
+  const [advanced, setAdvancedState] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- read the saved preference after mount (no SSR mismatch)
+    try { if (localStorage.getItem(ADV_KEY) === "1") setAdvancedState(true); } catch { /* storage blocked */ }
+  }, []);
+  const setAdvanced = (v: boolean) => {
+    setAdvancedState(v);
+    try { localStorage.setItem(ADV_KEY, v ? "1" : "0"); } catch { /* storage blocked */ }
+  };
 
   // ---------- undo / redo (snapshots of the placed items)
   const [past, setPast] = useState<SheetItem[][]>([]);
@@ -329,14 +351,14 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
     setFuture((f) => [itemsRef.current, ...f]);
     setItems(past[past.length - 1]);
     setPast(past.slice(0, -1));
-    setSelected(null);
+    setSelectedIds([]);
   }, [past]);
   const redo = useCallback(() => {
     if (!future.length) return;
     setPast((p) => [...p, itemsRef.current]);
     setItems(future[0]);
     setFuture(future.slice(1));
-    setSelected(null);
+    setSelectedIds([]);
   }, [future]);
 
   // ---------- "scale all" slider: live while dragging, one undo step per drag
@@ -357,7 +379,50 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
   const blocking = issues.filter((i) => i.level === "error");
   const itemIssue = (id: string) => issues.find((i) => i.itemId === id && i.level === "error") ?? issues.find((i) => i.itemId === id);
 
+  // ---------- selection helpers (a selected group always selects all its copies)
+  const selSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const selItems = useMemo(() => items.filter((i) => selSet.has(i.id)), [items, selSet]);
+  const unitsOf = useCallback((list: SheetItem[]): Unit[] => {
+    const m = new Map<string, string[]>();
+    for (const it of list) m.set(unitKey(it), [...(m.get(unitKey(it)) ?? []), it.id]);
+    return [...m].map(([key, ids]) => ({ key, ids }));
+  }, []);
+  const expand = useCallback((ids: string[], all = itemsRef.current) => {
+    const keys = new Set(all.filter((i) => ids.includes(i.id)).map(unitKey));
+    return all.filter((i) => keys.has(unitKey(i))).map((i) => i.id);
+  }, []);
+  const selUnits = unitsOf(selItems);
+  const selGrouped = selItems.length > 0 && selItems.some((i) => i.groupId);
+  const sel = selItems.length === 1 ? selItems[0] : null;
+  const selAsset = sel ? assetsById.get(sel.assetId) : undefined;
+
+  // Called by the canvas when a copy is pressed; returns the selection to drag.
+  const pressItem = (it: SheetItem, additive: boolean): string[] => {
+    const unit = expand([it.id]);
+    let next: string[];
+    if (additive) next = selSet.has(it.id) ? selectedIds.filter((id) => !unit.includes(id)) : [...selectedIds, ...unit];
+    else next = selSet.has(it.id) ? selectedIds : unit;
+    setSelectedIds(next);
+    return next;
+  };
+  const marqueeSelect = (ids: string[], additive: boolean) => {
+    const full = expand(ids);
+    setSelectedIds(additive ? [...new Set([...selectedIds, ...full])] : full);
+  };
+  const patch = (map: Map<string, Partial<SheetItem>>) => setItems((all) => all.map((it) => (map.has(it.id) ? { ...it, ...map.get(it.id) } : it)));
+
   // ---------- assets
+  const placeFirstCopy = useCallback((assetId: string, w: number, h: number) => {
+    let rot: Rotation = 0;
+    if (w > SHEET_WIDTH_IN) { [w, h] = [h, w]; rot = 90; }
+    if (w > SHEET_WIDTH_IN) return;
+    snapshot();
+    setItems((cur) => {
+      const spot = findOpenSpot(cur, w, h, gap);
+      return [...cur, { id: uid(), assetId, x: spot.x, y: spot.y, w: round3(w), h: round3(h), rot }];
+    });
+  }, [gap, snapshot]);
+
   const onFiles = useCallback(async (files: FileList | File[]) => {
     for (const file of Array.from(files)) {
       const pdf = isPdfFile(file);
@@ -376,93 +441,71 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
           defW = info.isVector ? 4 : Math.min(SHEET_WIDTH_IN - 0.5, Math.max(0.5, info.pxW / DPI));
         }
       } catch { setMessage(`Couldn't open ${file.name}.`); continue; }
+      const w = round3(Math.min(defW, 11.5));
       const asset: LocalAsset = {
         id, name: file.name, url: "", contentType: pdf ? "application/pdf" : file.type, ...info, previewUrl,
-        status: "uploading", progress: 0, addW: String(round3(Math.min(defW, 11.5))), addQty: "1",
+        status: "uploading", progress: 0, addW: String(w), addQty: "1",
       };
       setAssets((a) => [...a, asset]);
+      placeFirstCopy(id, w, round3((w * info.pxH) / info.pxW)); // every new design starts with one copy
       uploadToBlob(file, (p) => setAssets((a) => a.map((x) => (x.id === id ? { ...x, progress: p } : x))))
         .then((url) => setAssets((a) => a.map((x) => (x.id === id ? { ...x, url, status: "ready", progress: 100 } : x))))
         .catch((e) => setAssets((a) => a.map((x) => (x.id === id ? { ...x, status: "error", error: e instanceof Error ? e.message : "Upload failed" } : x))));
     }
-  }, []);
+  }, [placeFirstCopy]);
 
   const removeAsset = (id: string) => {
     setAssets((a) => a.filter((x) => x.id !== id));
     if (items.some((x) => x.assetId === id)) commit(items.filter((x) => x.assetId !== id));
   };
 
-  // ---------- placing
-  const repack = (all: SheetItem[], g = gap) =>
-    packItems(all.map((it) => {
-      const art = rotatedBox(it.w, it.h, it.rot); // un-rotate to art size
-      return { assetId: it.assetId, w: it.rot % 180 ? art.w : it.w, h: it.rot % 180 ? art.h : it.h, rot: 0 as Rotation };
-    }), g, uid);
-
-  // One more copy of a design, same size and turn as its other copies (or the
-  // width typed in its card), dropped into the first open spot.
-  function plusOne(a: LocalAsset) {
+  // ---------- copies: one control per design (− count +, or type a number)
+  function copySize(a: LocalAsset): { w: number; h: number; rot: Rotation } | null {
     const like = [...items].reverse().find((i) => i.assetId === a.id);
-    let w: number, h: number, rot: Rotation = 0;
-    if (like) { w = like.w; h = like.h; rot = like.rot; }
-    else {
-      w = Number(a.addW);
-      if (!(w > 0)) { setMessage("Enter a width first."); return; }
-      h = round3((w * a.pxH) / a.pxW);
-      if (w > SHEET_WIDTH_IN) { [w, h] = [h, w]; rot = 90; }
-      if (w > SHEET_WIDTH_IN) { setMessage(`That's wider than the 24" sheet.`); return; }
+    if (like) return { w: like.w, h: like.h, rot: like.rot };
+    let w = Number(a.addW);
+    if (!(w > 0)) { setMessage("Enter a width first."); return null; }
+    let h = round3((w * a.pxH) / a.pxW), rot: Rotation = 0;
+    if (w > SHEET_WIDTH_IN) { [w, h] = [h, w]; rot = 90; }
+    if (w > SHEET_WIDTH_IN) { setMessage(`That's wider than the 24" sheet.`); return null; }
+    return { w, h, rot };
+  }
+  function setCopies(a: LocalAsset, target: number) {
+    const n = Math.max(0, Math.min(500, Math.floor(target)));
+    const mine = items.filter((i) => i.assetId === a.id);
+    if (n === mine.length) return;
+    let next = items;
+    if (n > mine.length) {
+      const s = copySize(a);
+      if (!s) return;
+      for (let k = mine.length; k < n; k++) {
+        const spot = findOpenSpot(next, s.w, s.h, gap);
+        next = [...next, { id: uid(), assetId: a.id, x: spot.x, y: spot.y, w: s.w, h: s.h, rot: s.rot }];
+      }
+    } else {
+      // remove the copies furthest down the sheet
+      const drop = new Set([...mine].sort((p, q) => q.y - p.y || q.x - p.x).slice(0, mine.length - n).map((i) => i.id));
+      next = items.filter((i) => !drop.has(i.id));
+      setSelectedIds((ids) => ids.filter((id) => !drop.has(id)));
     }
-    const spot = findOpenSpot(items, w, h, gap);
-    commit([...items, { id: uid(), assetId: a.id, x: spot.x, y: spot.y, w, h, rot }]);
+    commit(next);
     setMessage(null);
   }
-  // One less copy: removes the copy furthest down the sheet.
-  function minusOne(a: LocalAsset) {
-    const mine = items.filter((i) => i.assetId === a.id);
-    if (!mine.length) return;
-    const last = mine.reduce((m, i) => (i.y > m.y || (i.y === m.y && i.x > m.x) ? i : m));
-    commit(items.filter((i) => i.id !== last.id));
-    if (selected === last.id) setSelected(null);
-  }
-
-  function addCopies(a: LocalAsset) {
-    const w = Number(a.addW), qty = Math.floor(Number(a.addQty));
-    if (!(w > 0) || !(qty > 0)) { setMessage("Enter a width and quantity."); return; }
+  // New width for a design resizes every copy of it, then tidies the sheet.
+  function setDesignWidth(a: LocalAsset, raw: string) {
+    setAssets((all) => all.map((x) => (x.id === a.id ? { ...x, addW: raw } : x)));
+    const w = Number(raw);
+    if (!(w > 0)) return;
     const h = round3((w * a.pxH) / a.pxW);
     if (Math.min(w, h) > SHEET_WIDTH_IN) { setMessage(`That's wider than the 24" sheet.`); return; }
-    if (qty > 500) { setMessage("Max 500 copies at a time."); return; }
-    const reqs = [
-      ...items.map((it) => ({ assetId: it.assetId, w: it.rot % 180 ? it.h : it.w, h: it.rot % 180 ? it.w : it.h, rot: 0 as Rotation })),
-      ...Array.from({ length: qty }, () => ({ assetId: a.id, w, h, rot: 0 as Rotation })),
-    ];
-    commit(packItems(reqs, gap, uid));
-    setMessage(null);
+    if (!items.some((i) => i.assetId === a.id)) return;
+    const resized = items.map((it) => (it.assetId !== a.id ? it : it.rot % 180 ? { ...it, w: h, h: w } : { ...it, w, h }));
+    commit(packWithGroups(resized, gap, uid));
+    setSelectedIds([]);
   }
 
-  const update = (id: string, patch: Partial<SheetItem>) => setItems((all) => all.map((it) => (it.id === id ? { ...it, ...patch } : it)));
-  const sel = items.find((i) => i.id === selected) ?? null;
-  const selAsset = sel ? assetsById.get(sel.assetId) : undefined;
-
-  function rotateSel() {
-    if (!sel) return;
-    const rot = ((sel.rot + 90) % 360) as Rotation;
-    snapshot();
-    update(sel.id, { rot, w: sel.h, h: sel.w, x: Math.min(sel.x, Math.max(0, SHEET_WIDTH_IN - sel.h)) });
-  }
-  function duplicateSel() {
-    if (!sel) return;
-    const copy = { ...sel, id: uid() };
-    const placed = packItems([...items, copy].map((it) => ({ assetId: it.assetId, w: it.rot % 180 ? it.h : it.w, h: it.rot % 180 ? it.w : it.h, rot: 0 as Rotation })), gap, uid);
-    commit(placed);
-    setSelected(null);
-  }
-  function resizeSel(newW: number) {
-    if (!sel || !selAsset || !(newW > 0)) return;
-    const ratio = sel.h / sel.w;
-    const w = Math.min(SHEET_WIDTH_IN, round3(newW));
-    snapshot();
-    update(sel.id, { w, h: round3(w * ratio), x: Math.min(sel.x, Math.max(0, SHEET_WIDTH_IN - w)) });
-  }
+  // ---------- arranging
+  const arrange = (g = gap) => { if (items.length) { commit(packWithGroups(items, g, uid)); setSelectedIds([]); } };
 
   function scaleAll(pct: number) {
     if (!scaleBase.current) {
@@ -471,49 +514,140 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
       snapshot();
     }
     setScalePct(pct);
-    const f = pct / 100;
-    const reqs = scaleBase.current.map((it) => {
-      const sideways = it.rot % 180 !== 0;
-      let w = (sideways ? it.h : it.w) * f;
-      let h = (sideways ? it.w : it.h) * f;
-      const over = Math.min(w, h) / SHEET_WIDTH_IN; // must fit across the 24" sheet one way or the other
-      if (over > 1) { w /= over; h /= over; }
-      return { assetId: it.assetId, w: round3(w), h: round3(h), rot: 0 as Rotation };
-    });
-    setItems(packItems(reqs, gap, uid));
-    setSelected(null);
+    setItems(packWithGroups(scaleBase.current, gap, uid, pct / 100));
+    setSelectedIds([]);
   }
   function endScale() {
     scaleBase.current = null;
     setScalePct(100);
   }
-  const arrange = (g = gap) => { if (items.length) { commit(repack(items, g)); setSelected(null); } };
 
+  // Align: one design or one group lines up with the sheet; several line up
+  // with each other (their combined box). Groups move as one piece.
+  type AlignKind = "left" | "hcenter" | "right" | "top" | "vmiddle" | "bottom";
+  function align(kind: AlignKind) {
+    if (!selItems.length) return;
+    const units = unitsOf(selItems).map((u) => ({ ...u, b: boundsOf(items.filter((i) => u.ids.includes(i.id))) }));
+    const ref = units.length === 1
+      ? { x: 0, y: 0, w: SHEET_WIDTH_IN, h: autoSize ? Math.max(size.lengthIn, used) : size.lengthIn }
+      : boundsOf(selItems);
+    const map = new Map<string, Partial<SheetItem>>();
+    for (const u of units) {
+      let dx = 0, dy = 0;
+      if (kind === "left") dx = ref.x - u.b.x;
+      if (kind === "hcenter") dx = ref.x + (ref.w - u.b.w) / 2 - u.b.x;
+      if (kind === "right") dx = ref.x + ref.w - u.b.w - u.b.x;
+      if (kind === "top") dy = ref.y - u.b.y;
+      if (kind === "vmiddle") dy = ref.y + (ref.h - u.b.h) / 2 - u.b.y;
+      if (kind === "bottom") dy = ref.y + ref.h - u.b.h - u.b.y;
+      for (const it of items.filter((i) => u.ids.includes(i.id))) map.set(it.id, { x: round3(Math.max(0, it.x + dx)), y: round3(Math.max(0, it.y + dy)) });
+    }
+    snapshot();
+    patch(map);
+  }
+  // Distribute: even gaps between 3+ designs/groups, across or down.
+  function distribute(axis: "x" | "y") {
+    const units = unitsOf(selItems).map((u) => ({ ...u, b: boundsOf(items.filter((i) => u.ids.includes(i.id))) }));
+    if (units.length < 3) return;
+    const pos = (b: { x: number; y: number }) => (axis === "x" ? b.x : b.y);
+    const len = (b: { w: number; h: number }) => (axis === "x" ? b.w : b.h);
+    units.sort((p, q) => pos(p.b) - pos(q.b));
+    const start = pos(units[0].b), end = pos(units[units.length - 1].b) + len(units[units.length - 1].b);
+    const space = (end - start - units.reduce((s, u) => s + len(u.b), 0)) / (units.length - 1);
+    const map = new Map<string, Partial<SheetItem>>();
+    let cursor = start;
+    for (const u of units) {
+      const d = cursor - pos(u.b);
+      for (const it of items.filter((i) => u.ids.includes(i.id))) map.set(it.id, axis === "x" ? { x: round3(it.x + d) } : { y: round3(it.y + d) });
+      cursor += len(u.b) + space;
+    }
+    snapshot();
+    patch(map);
+  }
+  function group() {
+    if (selUnits.length < 2) return;
+    const gid = uid();
+    commit(items.map((i) => (selSet.has(i.id) ? { ...i, groupId: gid } : i)));
+  }
+  function ungroup() {
+    if (!selGrouped) return;
+    commit(items.map((i) => (selSet.has(i.id) ? { ...i, groupId: undefined } : i)));
+  }
+  function deleteSelected() {
+    if (!selItems.length) return;
+    commit(items.filter((i) => !selSet.has(i.id)));
+    setSelectedIds([]);
+  }
+  // Duplicate the selection (groups stay groups) into open space below.
+  function duplicateSelected() {
+    if (!selItems.length) return;
+    const b = boundsOf(selItems);
+    const gids = new Map<string, string>();
+    const top = used + gap;
+    const copies = selItems.map((i) => {
+      let groupId = i.groupId;
+      if (groupId) { if (!gids.has(groupId)) gids.set(groupId, uid()); groupId = gids.get(groupId); }
+      return { ...i, id: uid(), groupId, x: round3(i.x - b.x), y: round3(top + i.y - b.y) };
+    });
+    commit([...items, ...copies]);
+    setSelectedIds(copies.map((c) => c.id));
+  }
+  function rotateSel() {
+    if (!sel) return;
+    const rot = ((sel.rot + 90) % 360) as Rotation;
+    snapshot();
+    patch(new Map([[sel.id, { rot, w: sel.h, h: sel.w, x: Math.min(sel.x, Math.max(0, SHEET_WIDTH_IN - sel.h)) }]]));
+  }
+  function resizeSel(newW: number) {
+    if (!sel || !selAsset || !(newW > 0)) return;
+    const ratio = sel.h / sel.w;
+    const w = Math.min(SHEET_WIDTH_IN, round3(newW));
+    snapshot();
+    patch(new Map([[sel.id, { w, h: round3(w * ratio), x: Math.min(sel.x, Math.max(0, SHEET_WIDTH_IN - w)) }]]));
+  }
+
+  // ---------- keyboard: undo/redo, select all, group, nudge, delete
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const typing = (e.target as HTMLElement)?.closest("input,textarea,select");
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z" && !typing) {
-        e.preventDefault();
-        if (e.shiftKey) redo(); else undo();
-        return;
-      }
-      if (!selected || typing) return;
-      const it = items.find((i) => i.id === selected);
-      if (!it) return;
+      if (typing) return;
+      const mod = e.metaKey || e.ctrlKey;
+      const k = e.key.toLowerCase();
+      if (mod && k === "z") { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
+      if (mod && k === "a") { e.preventDefault(); setSelectedIds(itemsRef.current.map((i) => i.id)); return; }
+      if (mod && k === "g") { e.preventDefault(); if (e.shiftKey) ungroup(); else group(); return; }
+      if (e.key === "Escape") { setSelectedIds([]); return; }
+      if (!selItems.length) return;
+      if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); deleteSelected(); return; }
       const step = e.shiftKey ? 1 : SNAP;
-      if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Delete", "Backspace"].includes(e.key)) snapshot();
-      if (e.key === "Delete" || e.key === "Backspace") { setItems((all) => all.filter((i) => i.id !== selected)); setSelected(null); e.preventDefault(); }
-      else if (e.key === "ArrowLeft") { update(it.id, { x: Math.max(0, it.x - step) }); e.preventDefault(); }
-      else if (e.key === "ArrowRight") { update(it.id, { x: Math.min(SHEET_WIDTH_IN - it.w, it.x + step) }); e.preventDefault(); }
-      else if (e.key === "ArrowUp") { update(it.id, { y: Math.max(0, it.y - step) }); e.preventDefault(); }
-      else if (e.key === "ArrowDown") { update(it.id, { y: it.y + step }); e.preventDefault(); }
+      const b = boundsOf(selItems);
+      let dx = 0, dy = 0;
+      if (e.key === "ArrowLeft") dx = -Math.min(step, b.x);
+      else if (e.key === "ArrowRight") dx = Math.min(step, SHEET_WIDTH_IN - b.x - b.w);
+      else if (e.key === "ArrowUp") dy = -Math.min(step, b.y);
+      else if (e.key === "ArrowDown") dy = step;
+      else return;
+      e.preventDefault();
+      snapshot();
+      patch(new Map(selItems.map((i) => [i.id, { x: round3(i.x + dx), y: round3(i.y + dy) }])));
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selected, items, undo, redo, snapshot]);
+  });
 
   const uploading = assets.some((a) => a.status === "uploading");
   const failedUpload = assets.some((a) => a.status === "error" && items.some((i) => i.assetId === a.id));
+  const minPpi = selItems.reduce((m, i) => { const a = assetsById.get(i.assetId); return a ? Math.min(m, effectiveDpi(a, i)) : m; }, Infinity);
+
+  const alignButtons: { kind: AlignKind; label: string; icon: React.ReactNode }[] = [
+    { kind: "left", label: "Align left", icon: <path d="M4 3v18M8 7h10v4H8zM8 13h6v4H8z" /> },
+    { kind: "hcenter", label: "Center across", icon: <path d="M12 3v18M6 7h12v4H6zM8 13h8v4H8z" /> },
+    { kind: "right", label: "Align right", icon: <path d="M20 3v18M6 7h10v4H6zM10 13h6v4h-6z" /> },
+    { kind: "top", label: "Align top", icon: <path d="M3 4h18M7 8h4v10H7zM13 8h4v6h-4z" /> },
+    { kind: "vmiddle", label: "Center down", icon: <path d="M3 12h18M7 6h4v12H7zM13 8h4v8h-4z" /> },
+    { kind: "bottom", label: "Align bottom", icon: <path d="M3 20h18M7 6h4v10H7zM13 10h4v6h-4z" /> },
+  ];
+  const alignTarget = selUnits.length === 1 ? "the sheet" : "each other";
 
   return (
     <main className="mx-auto max-w-[1400px] px-4 sm:px-6 py-5 grid gap-5 lg:grid-cols-[380px_minmax(0,1fr)]">
@@ -535,6 +669,7 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
               {assets.map((a) => {
                 const count = items.filter((i) => i.assetId === a.id).length;
                 const maxSharp = a.isVector ? null : a.pxW / DPI;
+                const w = Number(a.addW);
                 return (
                   <li key={a.id} className="rounded-xl border border-admin-ink/10 p-3">
                     <div className="flex gap-3">
@@ -555,27 +690,38 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
                       </div>
                       <button onClick={() => removeAsset(a.id)} className="self-start text-admin-ink/40 hover:text-red-600 text-lg leading-none" aria-label={`Remove ${a.name}`}>×</button>
                     </div>
-                    <div className="mt-3 grid grid-cols-[1fr_1fr_auto] items-end gap-2">
+                    <div className="mt-3 grid grid-cols-[1fr_auto] items-end gap-3">
                       <label className="text-xs text-admin-ink/70">Width (in)
-                        <input inputMode="decimal" className="gs-input" value={a.addW} onChange={(e) => setAssets((all) => all.map((x) => (x.id === a.id ? { ...x, addW: e.target.value } : x)))} />
+                        <input
+                          key={`w-${a.id}-${a.addW}`}
+                          defaultValue={a.addW}
+                          inputMode="decimal"
+                          className="gs-input"
+                          onBlur={(e) => e.target.value !== a.addW && setDesignWidth(a, e.target.value)}
+                          onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
+                        />
                       </label>
-                      <label className="text-xs text-admin-ink/70">Quantity
-                        <input inputMode="numeric" className="gs-input" value={a.addQty} onChange={(e) => setAssets((all) => all.map((x) => (x.id === a.id ? { ...x, addQty: e.target.value } : x)))} />
-                      </label>
-                      <button onClick={() => addCopies(a)} className="gs-btn-primary h-[38px]">Add</button>
-                    </div>
-                    <div className="mt-3 flex items-center justify-between rounded-lg bg-admin-bg/70 px-2.5 py-1.5">
-                      <span className="text-xs font-semibold text-admin-ink/70">Copies on sheet</span>
-                      <div className="flex items-center gap-1" role="group" aria-label={`Copies of ${a.name} on the sheet`}>
-                        <button type="button" onClick={() => minusOne(a)} disabled={count === 0} className="gs-btn h-8 w-8 !px-0 text-lg leading-none" aria-label={`One less ${a.name}`}>−</button>
-                        <span className="w-9 text-center font-bold tabular-nums" aria-live="polite">{count}</span>
-                        <button type="button" onClick={() => plusOne(a)} className="gs-btn h-8 w-8 !px-0 text-lg leading-none" aria-label={`One more ${a.name}`}>+</button>
+                      <div className="text-xs text-admin-ink/70">
+                        Copies
+                        <div className="mt-1 flex items-center gap-1" role="group" aria-label={`Copies of ${a.name}`}>
+                          <button type="button" onClick={() => setCopies(a, count - 1)} disabled={count === 0} className="gs-btn h-[38px] w-9 !px-0 text-lg leading-none" aria-label={`One less ${a.name}`}>−</button>
+                          <input
+                            key={`c-${a.id}-${count}`}
+                            defaultValue={count}
+                            inputMode="numeric"
+                            aria-label={`Number of copies of ${a.name}`}
+                            className="gs-input !mt-0 !w-14 text-center font-bold tabular-nums"
+                            onBlur={(e) => setCopies(a, Number(e.target.value) || 0)}
+                            onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
+                          />
+                          <button type="button" onClick={() => setCopies(a, count + 1)} className="gs-btn h-[38px] w-9 !px-0 text-lg leading-none" aria-label={`One more ${a.name}`}>+</button>
+                        </div>
                       </div>
                     </div>
-                    {Number(a.addW) > 0 && (
+                    {w > 0 && (
                       <p className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-admin-ink/60">
-                        {Number(a.addW)}&quot; × {round3((Number(a.addW) * a.pxH) / a.pxW)}&quot; each
-                        <PpiBadge ppi={a.isVector ? Infinity : a.pxW / Number(a.addW)} />
+                        {w}&quot; × {round3((w * a.pxH) / a.pxW)}&quot; each
+                        <PpiBadge ppi={a.isVector ? Infinity : a.pxW / w} />
                       </p>
                     )}
                   </li>
@@ -585,27 +731,50 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
           )}
         </Card>
 
-
-        {sel && selAsset && (
-          <Card title="Selected design">
-            <p className="text-sm font-semibold truncate">{selAsset.name}</p>
-            <div className="mt-2 grid grid-cols-2 gap-2">
-              <label className="text-xs text-admin-ink/70">Width (in)
-                <input key={`w-${sel.id}-${sel.w}`} defaultValue={sel.w} inputMode="decimal" className="gs-input" onBlur={(e) => resizeSel(Number(e.target.value))} onKeyDown={(e) => e.key === "Enter" && resizeSel(Number((e.target as HTMLInputElement).value))} />
-              </label>
-              <label className="text-xs text-admin-ink/70">Height (in)
-                <input key={`h-${sel.id}-${sel.h}`} defaultValue={sel.h} inputMode="decimal" className="gs-input" onBlur={(e) => resizeSel((Number(e.target.value) * sel.w) / sel.h)} onKeyDown={(e) => e.key === "Enter" && resizeSel((Number((e.target as HTMLInputElement).value) * sel.w) / sel.h)} />
-              </label>
-            </div>
-            <p className="mt-1 text-xs text-admin-ink/60">Position {fmtIn(sel.x)} from left, {fmtIn(sel.y)} from top</p>
-            <div className="mt-3"><PpiMeter ppi={effectiveDpi(selAsset, sel)} /></div>
+        {selItems.length > 0 && (
+          <Card title={sel ? "Selected design" : `${selItems.length} designs selected${selUnits.length === 1 && selGrouped ? " (group)" : ""}`}>
+            {sel && selAsset ? (
+              <>
+                <p className="text-sm font-semibold truncate">{selAsset.name}{sel.groupId ? " · in a group" : ""}</p>
+                <div className="mt-2 grid grid-cols-2 gap-2">
+                  <label className="text-xs text-admin-ink/70">Width (in)
+                    <input key={`w-${sel.id}-${sel.w}`} defaultValue={sel.w} inputMode="decimal" className="gs-input" onBlur={(e) => resizeSel(Number(e.target.value))} onKeyDown={(e) => e.key === "Enter" && resizeSel(Number((e.target as HTMLInputElement).value))} />
+                  </label>
+                  <label className="text-xs text-admin-ink/70">Height (in)
+                    <input key={`h-${sel.id}-${sel.h}`} defaultValue={sel.h} inputMode="decimal" className="gs-input" onBlur={(e) => resizeSel((Number(e.target.value) * sel.w) / sel.h)} onKeyDown={(e) => e.key === "Enter" && resizeSel((Number((e.target as HTMLInputElement).value) * sel.w) / sel.h)} />
+                  </label>
+                </div>
+                <p className="mt-1 text-xs text-admin-ink/60">Position {fmtIn(sel.x)} from left, {fmtIn(sel.y)} from top</p>
+              </>
+            ) : (
+              <p className="text-sm text-admin-ink/70">Drag any of them to move them together. Drag the corner handle to resize them together.</p>
+            )}
+            <div className="mt-3"><PpiMeter ppi={minPpi} /></div>
             <div className="mt-3 flex flex-wrap gap-2">
-              <button onClick={rotateSel} className="gs-btn">Rotate 90°</button>
-              <button onClick={duplicateSel} className="gs-btn">Duplicate</button>
-              <button onClick={() => { commit(items.filter((i) => i.id !== sel.id)); setSelected(null); }} className="gs-btn text-red-700">Delete</button>
+              {sel && <button onClick={rotateSel} className="gs-btn">Rotate 90°</button>}
+              <button onClick={duplicateSelected} className="gs-btn">Duplicate</button>
+              {advanced && selUnits.length > 1 && <button onClick={group} className="gs-btn">Group</button>}
+              {advanced && selGrouped && <button onClick={ungroup} className="gs-btn">Ungroup</button>}
+              <button onClick={deleteSelected} className="gs-btn text-red-700">Delete</button>
             </div>
-            <p className="mt-2 text-[11px] text-admin-ink/50">Drag to move, drag the corner to resize. Arrow keys nudge ⅛&quot; (Shift = 1&quot;). Ctrl/⌘+Z undoes.</p>
+            <p className="mt-2 text-[11px] text-admin-ink/50">
+              Shift-click or drag a box to select more. Arrow keys nudge ⅛&quot; (Shift = 1&quot;). Ctrl/⌘+Z undoes{advanced ? "; Ctrl/⌘+G groups." : "."}
+            </p>
           </Card>
+        )}
+
+        {advanced && items.length > 0 && (
+          <LayersPanel
+            items={items}
+            assetsById={assetsById}
+            selected={selSet}
+            onPick={(ids, additive) => setSelectedIds(additive ? [...new Set([...selectedIds, ...ids])].filter((id) => !(selSet.has(id) && ids.every((x) => selSet.has(x)))) : ids)}
+            onSelectAll={() => setSelectedIds(items.map((i) => i.id))}
+            onGroup={group}
+            onUngroup={ungroup}
+            canGroup={selUnits.length > 1}
+            canUngroup={selGrouped}
+          />
         )}
 
         <Checkout
@@ -617,13 +786,13 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
           disabledReason={!items.length ? "Add a design to the sheet." : uploading ? "Waiting for uploads to finish…" : failedUpload ? "A design failed to upload. Remove it and upload again." : blocking[0]?.message}
           message={message}
           submit={async (quantity, customer) => {
-            const used = new Set(items.map((i) => i.assetId));
+            const usedIds = new Set(items.map((i) => i.assetId));
             const res = await fetch("/api/gang-sheet/submit", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
                 mode: "build", source: config.embed ? "jm" : "shopify", lengthIn: size.lengthIn, quantity, customer, items,
-                assets: assets.filter((a) => used.has(a.id)).map(({ id, name, url, contentType, pxW, pxH, isVector, hasTransparency }) => ({ id, name, url, contentType, pxW, pxH, isVector, hasTransparency })),
+                assets: assets.filter((a) => usedIds.has(a.id)).map(({ id, name, url, contentType, pxW, pxH, isVector, hasTransparency }) => ({ id, name, url, contentType, pxW, pxH, isVector, hasTransparency })),
               }),
             });
             return res;
@@ -648,6 +817,13 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
             </label>
             <span className="text-admin-ink/60">{items.length} design{items.length === 1 ? "" : "s"} · {fmtIn(used)} of {size.lengthIn}&quot; used</span>
             <div className="ml-auto flex items-center gap-1">
+              <div className="mr-2 flex rounded-lg bg-admin-ink/5 p-0.5 text-xs font-semibold" role="group" aria-label="Controls">
+                {([false, true] as const).map((v) => (
+                  <button key={String(v)} onClick={() => setAdvanced(v)} aria-pressed={advanced === v} className={`rounded-md px-2.5 py-1.5 ${advanced === v ? "bg-white text-admin-ink shadow-sm" : "text-admin-ink/60"}`}>
+                    {v ? "Advanced" : "Simple"}
+                  </button>
+                ))}
+              </div>
               <button className="gs-btn px-2.5" onClick={undo} disabled={!past.length} aria-label="Undo" title="Undo (Ctrl/⌘+Z)">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" /></svg>
               </button>
@@ -662,7 +838,7 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
           </div>
 
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-            <button onClick={() => arrange()} disabled={!items.length} className="gs-btn-primary" title="Re-pack every design with the spacing below">Auto-arrange</button>
+            <button onClick={() => arrange()} disabled={!items.length} className="gs-btn-primary" title="Re-pack every design (groups stay together) with the spacing below">Auto-arrange</button>
             <label className="flex min-w-[220px] flex-1 items-center gap-2">
               <span className="whitespace-nowrap font-semibold">Scale all</span>
               <input
@@ -684,8 +860,32 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
               />
               <span className="text-admin-ink/60">in</span>
             </label>
-            <button onClick={() => { commit([]); setSelected(null); }} disabled={!items.length} className="gs-btn text-red-700">Clear</button>
+            <button onClick={() => { commit([]); setSelectedIds([]); }} disabled={!items.length} className="gs-btn text-red-700">Clear</button>
           </div>
+
+          <div className="flex flex-wrap items-center gap-2 border-t border-admin-ink/10 pt-2">
+            <span className="mr-1 font-semibold">Align</span>
+            <div className="flex gap-1">
+              {alignButtons.map((b) => (
+                <IconBtn key={b.kind} label={`${b.label}${selItems.length ? ` (to ${alignTarget})` : ""}`} onClick={() => align(b.kind)} disabled={!selItems.length}>{b.icon}</IconBtn>
+              ))}
+            </div>
+            {advanced && (
+              <>
+                <span className="mx-1 h-6 w-px bg-admin-ink/15" aria-hidden="true" />
+                <IconBtn label="Space evenly across" onClick={() => distribute("x")} disabled={selUnits.length < 3}><path d="M4 4v16M20 4v16M9 8h2v8H9zM13 8h2v8h-2z" /></IconBtn>
+                <IconBtn label="Space evenly down" onClick={() => distribute("y")} disabled={selUnits.length < 3}><path d="M4 4h16M4 20h16M8 9h8v2H8zM8 13h8v2H8z" /></IconBtn>
+                <span className="mx-1 h-6 w-px bg-admin-ink/15" aria-hidden="true" />
+                <button className="gs-btn" onClick={group} disabled={selUnits.length < 2} title="Group (Ctrl/⌘+G)">Group</button>
+                <button className="gs-btn" onClick={ungroup} disabled={!selGrouped} title="Ungroup (Shift+Ctrl/⌘+G)">Ungroup</button>
+                <button className="gs-btn" onClick={() => setSelectedIds(items.map((i) => i.id))} disabled={!items.length}>Select all</button>
+              </>
+            )}
+            <span className="ml-auto text-xs text-admin-ink/60">
+              {selItems.length ? `Aligns to ${alignTarget}.` : "Select a design to align it. Shift-click or drag a box to pick several."}
+            </span>
+          </div>
+
           {gap < TIGHT_GAP_IN && items.length > 1 && (
             <p className="rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs text-amber-900">Spacing under {TIGHT_GAP_IN}&quot; is tight. Check that designs don&apos;t touch and have room to be cut apart.</p>
           )}
@@ -700,9 +900,12 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
           zoom={zoom}
           items={items}
           assetsById={assetsById}
-          selected={selected}
-          onSelect={setSelected}
-          onChange={update}
+          selected={selSet}
+          showGroups={advanced}
+          onPressItem={pressItem}
+          onMarquee={marqueeSelect}
+          onClear={() => setSelectedIds([])}
+          onPatch={patch}
           onBegin={snapshot}
           issueFor={itemIssue}
           bg={bg}
@@ -714,16 +917,103 @@ function BuildMode({ sizes, config }: { sizes: SheetSize[]; config: BuilderConfi
 }
 
 // ---------------------------------------------------------------------------
+// Layers (Advanced): every copy, grouped copies nested under their group.
+function LayersPanel(props: {
+  items: SheetItem[];
+  assetsById: Map<string, LocalAsset>;
+  selected: Set<string>;
+  onPick: (ids: string[], additive: boolean) => void;
+  onSelectAll: () => void;
+  onGroup: () => void;
+  onUngroup: () => void;
+  canGroup: boolean;
+  canUngroup: boolean;
+}) {
+  const { items, assetsById, selected, onPick, onSelectAll, onGroup, onUngroup, canGroup, canUngroup } = props;
+  const rows: { key: string; group: boolean; ids: string[] }[] = [];
+  const seen = new Set<string>();
+  for (const it of items) {
+    if (it.groupId) {
+      if (seen.has(it.groupId)) continue;
+      seen.add(it.groupId);
+      rows.push({ key: it.groupId, group: true, ids: items.filter((i) => i.groupId === it.groupId).map((i) => i.id) });
+    } else rows.push({ key: it.id, group: false, ids: [it.id] });
+  }
+  const byId = new Map(items.map((i) => [i.id, i]));
+  const counter = new Map<string, number>();
+  const label = (id: string) => {
+    const it = byId.get(id)!;
+    const n = (counter.get(it.assetId) ?? 0) + 1;
+    counter.set(it.assetId, n);
+    return `${assetsById.get(it.assetId)?.name ?? "Design"} #${n}`;
+  };
+  const row = (id: string, nested?: boolean) => {
+    const it = byId.get(id)!;
+    const a = assetsById.get(it.assetId);
+    const on = selected.has(id);
+    return (
+      <button
+        key={id}
+        type="button"
+        onClick={(e) => onPick([id], e.shiftKey || e.metaKey || e.ctrlKey)}
+        className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs ${nested ? "pl-6" : ""} ${on ? "bg-[#2d6cdf]/10 ring-1 ring-[#2d6cdf]/40" : "hover:bg-admin-ink/5"}`}
+      >
+        <span className="h-7 w-7 flex-none rounded gs-checker grid place-items-center overflow-hidden">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          {a && <img src={a.previewUrl} alt="" className="max-h-full max-w-full object-contain" />}
+        </span>
+        <span className="min-w-0 flex-1 truncate font-semibold">{label(id)}</span>
+        <span className="tabular-nums text-admin-ink/60">{round3(it.w)}×{round3(it.h)}&quot;</span>
+      </button>
+    );
+  };
+  return (
+    <Card title="Layers">
+      <div className="mb-2 flex flex-wrap gap-1.5">
+        <button className="gs-btn" onClick={onSelectAll}>Select all</button>
+        <button className="gs-btn" onClick={onGroup} disabled={!canGroup}>Group</button>
+        <button className="gs-btn" onClick={onUngroup} disabled={!canUngroup}>Ungroup</button>
+      </div>
+      <div className="max-h-80 space-y-1 overflow-auto pr-1">
+        {rows.map((r) =>
+          r.group ? (
+            <div key={r.key} className="rounded-lg border border-dashed border-[#7c4dff]/40 p-1">
+              <button
+                type="button"
+                onClick={(e) => onPick(r.ids, e.shiftKey || e.metaKey || e.ctrlKey)}
+                className={`flex w-full items-center justify-between rounded-md px-2 py-1 text-xs font-bold ${r.ids.every((id) => selected.has(id)) ? "bg-[#7c4dff]/10 text-[#5b2fd6]" : "text-[#5b2fd6] hover:bg-[#7c4dff]/5"}`}
+              >
+                <span>Group · {r.ids.length} copies</span>
+              </button>
+              {r.ids.map((id) => row(id, true))}
+            </div>
+          ) : (
+            row(r.ids[0])
+          ),
+        )}
+      </div>
+      <p className="mt-2 text-[11px] text-admin-ink/50">Click to select, Shift-click to add. Select copies and press Group to move them as one piece.</p>
+    </Card>
+  );
+}
+
+// ---------------------------------------------------------------------------
 function SheetCanvas(props: {
   lengthIn: number; sheetLen: number; zoom: number; items: SheetItem[]; assetsById: Map<string, LocalAsset>;
-  selected: string | null; onSelect: (id: string | null) => void; onChange: (id: string, p: Partial<SheetItem>) => void; onBegin: () => void;
+  selected: Set<string>; showGroups: boolean;
+  onPressItem: (it: SheetItem, additive: boolean) => string[];
+  onMarquee: (ids: string[], additive: boolean) => void;
+  onClear: () => void;
+  onPatch: (map: Map<string, Partial<SheetItem>>) => void;
+  onBegin: () => void;
   issueFor: (id: string) => { level: "error" | "warn" } | undefined;
   bg: string;
 }) {
-  const { lengthIn, sheetLen, zoom, items, assetsById, selected, onSelect, onChange, onBegin, issueFor, bg } = props;
+  const { lengthIn, sheetLen, zoom, items, assetsById, selected, showGroups, onPressItem, onMarquee, onClear, onPatch, onBegin, issueFor, bg } = props;
   const dark = bg !== "checker" && isDark(bg);
   const line = dark ? "255,255,255" : "23,32,56";
   const wrapRef = useRef<HTMLDivElement>(null);
+  const sheetRef = useRef<HTMLDivElement>(null);
   const [wrapW, setWrapW] = useState(800);
   useEffect(() => {
     const el = wrapRef.current;
@@ -734,35 +1024,87 @@ function SheetCanvas(props: {
     return () => ro.disconnect();
   }, []);
   const ppi = Math.max(8, ((wrapW - 2) / SHEET_WIDTH_IN) * zoom); // screen px per inch
-  const drag = useRef<{ id: string; kind: "move" | "resize"; sx: number; sy: number; ox: number; oy: number; ow: number; oh: number } | null>(null);
+  type Orig = { id: string; x: number; y: number; w: number; h: number };
+  const drag = useRef<{ kind: "move" | "resize"; sx: number; sy: number; origs: Orig[]; b: { x: number; y: number; w: number; h: number } } | null>(null);
+  const marquee = useRef<{ x0: number; y0: number; additive: boolean } | null>(null);
+  const [box, setBox] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
 
-  const onPointerDown = (e: React.PointerEvent, it: SheetItem, kind: "move" | "resize") => {
-    e.stopPropagation();
-    (e.target as HTMLElement).setPointerCapture(e.pointerId);
-    onSelect(it.id);
+  const selItems = items.filter((i) => selected.has(i.id));
+  const selBox = selItems.length ? boundsOf(selItems) : null;
+
+  const startDrag = (e: React.PointerEvent, ids: string[], kind: "move" | "resize") => {
+    const origs = items.filter((i) => ids.includes(i.id)).map(({ id, x, y, w, h }) => ({ id, x, y, w, h }));
+    if (!origs.length) return;
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     onBegin();
-    drag.current = { id: it.id, kind, sx: e.clientX, sy: e.clientY, ox: it.x, oy: it.y, ow: it.w, oh: it.h };
+    drag.current = { kind, sx: e.clientX, sy: e.clientY, origs, b: boundsOf(origs as SheetItem[]) };
+  };
+  const onItemDown = (e: React.PointerEvent, it: SheetItem) => {
+    e.stopPropagation();
+    const ids = onPressItem(it, e.shiftKey || e.metaKey || e.ctrlKey);
+    if (ids.includes(it.id)) startDrag(e, ids, "move");
+  };
+  const toIn = (e: React.PointerEvent) => {
+    const r = sheetRef.current!.getBoundingClientRect();
+    return { x: (e.clientX - r.left) / ppi, y: (e.clientY - r.top) / ppi };
+  };
+  const onSheetDown = (e: React.PointerEvent) => {
+    if (e.pointerType === "touch") { onClear(); return; } // touch: tap clears, swipe scrolls
+    const p = toIn(e);
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    marquee.current = { x0: p.x, y0: p.y, additive: e.shiftKey || e.metaKey || e.ctrlKey };
+    setBox({ x: p.x, y: p.y, w: 0, h: 0 });
   };
   const onPointerMove = (e: React.PointerEvent) => {
+    const m = marquee.current;
+    if (m) {
+      const p = toIn(e);
+      setBox({ x: Math.min(m.x0, p.x), y: Math.min(m.y0, p.y), w: Math.abs(p.x - m.x0), h: Math.abs(p.y - m.y0) });
+      return;
+    }
     const d = drag.current;
     if (!d) return;
     const dx = (e.clientX - d.sx) / ppi, dy = (e.clientY - d.sy) / ppi;
+    const map = new Map<string, Partial<SheetItem>>();
     if (d.kind === "move") {
-      onChange(d.id, { x: round3(Math.min(Math.max(0, snap(d.ox + dx)), SHEET_WIDTH_IN - d.ow)), y: round3(Math.max(0, snap(d.oy + dy))) });
+      const mx = Math.min(Math.max(snap(dx), -d.b.x), SHEET_WIDTH_IN - d.b.x - d.b.w);
+      const my = Math.max(snap(dy), -d.b.y);
+      for (const o of d.origs) map.set(o.id, { x: round3(o.x + mx), y: round3(o.y + my) });
     } else {
-      const w = Math.min(SHEET_WIDTH_IN - d.ox, Math.max(0.25, snap(d.ow + dx)));
-      onChange(d.id, { w: round3(w), h: round3((w * d.oh) / d.ow) });
+      const minW = Math.min(...d.origs.map((o) => o.w));
+      const fMin = 0.25 / minW, fMax = (SHEET_WIDTH_IN - d.b.x) / d.b.w;
+      const f = Math.min(fMax, Math.max(fMin, (d.b.w + snap(dx)) / d.b.w));
+      for (const o of d.origs) map.set(o.id, { x: round3(d.b.x + (o.x - d.b.x) * f), y: round3(d.b.y + (o.y - d.b.y) * f), w: round3(o.w * f), h: round3(o.h * f) });
     }
+    onPatch(map);
   };
-  const end = () => { drag.current = null; };
+  const end = () => {
+    const m = marquee.current;
+    if (m && box) {
+      if (box.w < 0.1 && box.h < 0.1) { if (!m.additive) onClear(); }
+      else {
+        const hit = items.filter((i) => i.x < box.x + box.w && i.x + i.w > box.x && i.y < box.y + box.h && i.y + i.h > box.y).map((i) => i.id);
+        onMarquee(hit, m.additive);
+      }
+    }
+    marquee.current = null;
+    setBox(null);
+    drag.current = null;
+  };
+
+  // dashed outline around each group (Advanced)
+  const groupBoxes = showGroups
+    ? [...new Set(items.filter((i) => i.groupId).map((i) => i.groupId!))].map((g) => ({ g, b: boundsOf(items.filter((i) => i.groupId === g)) }))
+    : [];
 
   const height = lengthIn * ppi;
   return (
     <div ref={wrapRef} className="max-h-[calc(100vh-150px)] overflow-auto rounded-xl border border-admin-ink/15 bg-white">
       <div
+        ref={sheetRef}
         className={`relative ${bg === "checker" ? "gs-checker" : ""}`}
         style={{ width: SHEET_WIDTH_IN * ppi, height, ...bgStyle(bg) }}
-        onPointerDown={() => onSelect(null)}
+        onPointerDown={onSheetDown}
         onPointerMove={onPointerMove}
         onPointerUp={end}
         onPointerCancel={end}
@@ -780,17 +1122,20 @@ function SheetCanvas(props: {
             <span className="absolute right-1 -top-5 rounded bg-red-500 px-1.5 text-[10px] font-semibold text-white">End of {sheetLen}&quot; sheet</span>
           </div>
         )}
+        {groupBoxes.map(({ g, b }) => (
+          <div key={g} className="pointer-events-none absolute rounded-sm border border-dashed border-[#7c4dff]" style={{ left: b.x * ppi - 3, top: b.y * ppi - 3, width: b.w * ppi + 6, height: b.h * ppi + 6 }} />
+        ))}
         {items.map((it) => {
           const a = assetsById.get(it.assetId);
           if (!a) return null;
           const iss = issueFor(it.id);
           const sideways = it.rot % 180 !== 0;
           const artW = (sideways ? it.h : it.w) * ppi, artH = (sideways ? it.w : it.h) * ppi;
-          const isSel = selected === it.id;
+          const isSel = selected.has(it.id);
           return (
             <div
               key={it.id}
-              onPointerDown={(e) => onPointerDown(e, it, "move")}
+              onPointerDown={(e) => onItemDown(e, it)}
               className={`absolute touch-none select-none cursor-move ${isSel ? "outline outline-2 outline-[#2d6cdf]" : iss?.level === "error" ? "outline outline-2 outline-red-500" : iss ? "outline outline-1 outline-amber-500" : "hover:outline hover:outline-1 hover:outline-[#2d6cdf]/60"}`}
               style={{ left: it.x * ppi, top: it.y * ppi, width: it.w * ppi, height: it.h * ppi }}
             >
@@ -801,16 +1146,25 @@ function SheetCanvas(props: {
                   {Math.round(effectiveDpi(a, it))}
                 </span>
               )}
-              {isSel && (
-                <span onPointerDown={(e) => onPointerDown(e, it, "resize")} className="absolute -right-1.5 -bottom-1.5 h-3.5 w-3.5 cursor-nwse-resize rounded-sm border-2 border-white bg-[#2d6cdf]" />
-              )}
             </div>
           );
         })}
+        {selBox && (
+          <div className="pointer-events-none absolute border border-[#2d6cdf]/70" style={{ left: selBox.x * ppi - 1, top: selBox.y * ppi - 1, width: selBox.w * ppi + 2, height: selBox.h * ppi + 2 }}>
+            <span
+              onPointerDown={(e) => { e.stopPropagation(); startDrag(e, selItems.map((i) => i.id), "resize"); }}
+              className="pointer-events-auto absolute -right-2 -bottom-2 h-4 w-4 cursor-nwse-resize touch-none rounded-sm border-2 border-white bg-[#2d6cdf]"
+              aria-label="Resize selection"
+            />
+          </div>
+        )}
+        {box && (box.w > 0.05 || box.h > 0.05) && (
+          <div className="pointer-events-none absolute border border-[#2d6cdf] bg-[#2d6cdf]/10" style={{ left: box.x * ppi, top: box.y * ppi, width: box.w * ppi, height: box.h * ppi }} />
+        )}
         {items.length === 0 && (
           <div className={`pointer-events-none absolute inset-x-0 top-12 text-center ${dark ? "text-white/60" : "text-admin-ink/50"}`}>
             <p className="text-lg font-semibold">Your 24&quot;-wide sheet</p>
-            <p className="text-sm">Upload designs, set a width and quantity, then press Add.</p>
+            <p className="text-sm">Upload designs and they&apos;ll appear here. Set each one&apos;s width and number of copies on the left.</p>
           </div>
         )}
       </div>
