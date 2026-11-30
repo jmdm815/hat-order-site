@@ -44,7 +44,8 @@ window.jm.onOffer(async ({ sid, offer, iceServers, device }) => {
     await conn.setRemoteDescription(offer);
     await conn.setLocalDescription(await conn.createAnswer());
     await gathered(conn, 3000);
-    window.jm.answer({ sid, answer: conn.localDescription });
+    const ld = conn.localDescription;
+    window.jm.answer({ sid, answer: { type: ld.type, sdp: ld.sdp } }); // plain object: the bridge drops RTCSessionDescription fields
     window.jm.rtcState({ state: 'connecting', device });
     lastHeard = Date.now();
     const sender = conn.getSenders().find((s) => s.track && s.track.kind === 'video');

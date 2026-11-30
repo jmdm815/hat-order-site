@@ -21,6 +21,10 @@ try { config = JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), '
 const SERVER = (config.server || '').replace(/\/$/, '');
 const TOKEN = config.token || '';
 
+// Use the system DNS resolver (Chromium's own failed to find the STUN servers)
+// and share real local addresses instead of .local names the phone can't resolve.
+app.commandLine.appendSwitch('disable-features', 'AsyncDns,WebRtcHideLocalIpsWithMdns');
+
 if (!app.requestSingleInstanceLock()) app.quit();
 
 let statusWin = null;
