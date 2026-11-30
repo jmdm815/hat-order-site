@@ -2,7 +2,7 @@ import { notFound } from "next/navigation";
 import { isAdminAuthed } from "@/lib/admin-auth";
 import AdminLoginScreen from "@/components/AdminLoginScreen";
 import PrintButton from "@/components/PrintButton";
-import { APPROVAL_CHECKS, getQuote } from "@/lib/quotes-store";
+import { APPROVAL_CHECKS, APPROVAL_METHOD_LABEL, getQuote } from "@/lib/quotes-store";
 import { mockupSrc } from "@/lib/mockup-src";
 
 export const metadata = { title: "Mock-up sign-off record · JM Digital Media" };
@@ -42,13 +42,24 @@ export default async function ApprovalRecordPage({ params }: { params: Promise<{
           {a.status === "approved" ? "Approved" : a.status === "changes" ? "Changes requested" : a.status === "cancelled" ? "Link cancelled" : "Waiting on customer"}
         </h2>
         <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-[15px]">
-          <dt className="font-semibold">Link sent</dt>
-          <dd>{fmt(a.createdAt)}</dd>
+          {a.manual ? (
+            <>
+              <dt className="font-semibold">Recorded by</dt>
+              <dd>The shop, by hand (no approval link)</dd>
+              <dt className="font-semibold">How they approved</dt>
+              <dd>{APPROVAL_METHOD_LABEL[a.manual.method]}</dd>
+            </>
+          ) : (
+            <>
+              <dt className="font-semibold">Link sent</dt>
+              <dd>{fmt(a.createdAt)}</dd>
+            </>
+          )}
           {r && (
             <>
-              <dt className="font-semibold">Answered</dt>
+              <dt className="font-semibold">{a.manual ? "Recorded" : "Answered"}</dt>
               <dd>{fmt(r.at)}</dd>
-              <dt className="font-semibold">Name typed</dt>
+              <dt className="font-semibold">{a.manual ? "Approved by" : "Name typed"}</dt>
               <dd>{r.name}</dd>
               {r.initials && (
                 <>
@@ -58,14 +69,18 @@ export default async function ApprovalRecordPage({ params }: { params: Promise<{
               )}
               {r.note && (
                 <>
-                  <dt className="font-semibold">Changes asked</dt>
+                  <dt className="font-semibold">{a.manual ? "Note" : "Changes asked"}</dt>
                   <dd>{r.note}</dd>
                 </>
               )}
-              <dt className="font-semibold">IP address</dt>
-              <dd>{r.ip ?? "—"}</dd>
-              <dt className="font-semibold">Device</dt>
-              <dd className="break-all text-[13px]">{r.userAgent ?? "—"}</dd>
+              {!a.manual && (
+                <>
+                  <dt className="font-semibold">IP address</dt>
+                  <dd>{r.ip ?? "—"}</dd>
+                  <dt className="font-semibold">Device</dt>
+                  <dd className="break-all text-[13px]">{r.userAgent ?? "—"}</dd>
+                </>
+              )}
             </>
           )}
         </dl>
@@ -94,7 +109,8 @@ export default async function ApprovalRecordPage({ params }: { params: Promise<{
       )}
 
       <section className="mt-4">
-        <h2 className="font-bold text-lg">Mock-ups the customer reviewed</h2>
+        <h2 className="font-bold text-lg">{a.manual ? "Mock-ups on file when this was recorded" : "Mock-ups the customer reviewed"}</h2>
+        {a.mockups.length === 0 && <p className="mt-1 text-[15px] text-[#5b6478]">None attached.</p>}
         <div className="mt-2 grid grid-cols-2 gap-3">
           {a.mockups.map((m, i) => (
             <figure key={m.id} className="rounded-xl border border-black/15 p-2 break-inside-avoid">

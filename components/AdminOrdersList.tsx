@@ -16,7 +16,7 @@ type Row = {
   balance: number;
   createdAt: string;
   updatedAt: string;
-  approval: "pending" | "approved" | "changes" | null;
+  approval: "pending" | "approved" | "changes" | "waived" | "none";
 };
 
 export const STAGE_LABEL: Record<OrderStage, string> = { quote: "Quote", order: "Order", invoiced: "Invoiced", paid: "Paid", done: "Done" };
@@ -38,9 +38,11 @@ const TABS: { id: OrderStage | "all"; label: string }[] = [
 const money = (n: number) => n.toLocaleString("en-US", { style: "currency", currency: "USD" });
 const day = (iso: string) => new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 
-function ApprovalBadge({ a }: { a: Row["approval"] }) {
-  if (!a) return null;
+// Orders past the quote stage with no approval get a gentle reminder.
+function ApprovalBadge({ a, stage }: { a: Row["approval"]; stage: OrderStage }) {
+  if (a === "waived" || (a === "none" && (stage === "quote" || stage === "done"))) return null;
   const map = {
+    none: ["No mock-up approval yet", "bg-admin-ink/[0.06] text-admin-ink/70"],
     pending: ["Mock-up sent", "bg-[#fff1d6] text-[#7a4b00]"],
     approved: ["Mock-up approved", "bg-[#dcf5e4] text-[#166534]"],
     changes: ["Changes asked", "bg-[#fde2e2] text-[#991b1b]"],
@@ -148,7 +150,7 @@ export default function AdminOrdersList() {
                     <span className="font-semibold">{money(r.total)}</span>
                     <span className="text-admin-ink/65">{r.balance > 0 && r.stage !== "quote" ? `${money(r.balance)} due` : day(r.updatedAt)}</span>
                   </div>
-                  {r.approval && <div className="mt-2"><ApprovalBadge a={r.approval} /></div>}
+                  <div className="mt-2 empty:hidden"><ApprovalBadge a={r.approval} stage={r.stage} /></div>
                 </Link>
               </li>
             ))}
@@ -180,7 +182,7 @@ export default function AdminOrdersList() {
                         <span className="block font-semibold text-admin-ink">{r.customerCompany || r.customerName || "No customer yet"}</span>
                         {r.customerCompany && r.customerName && <span className="block text-[13px] text-admin-ink/65">{r.customerName}</span>}
                       </Link>
-                      {r.approval && <div className="mt-1"><ApprovalBadge a={r.approval} /></div>}
+                      <div className="mt-1 empty:hidden"><ApprovalBadge a={r.approval} stage={r.stage} /></div>
                     </td>
                     <td className="px-4 py-3">
                       <span className={`px-2.5 py-0.5 rounded-full text-[13px] font-semibold ${STAGE_CHIP[r.stage]}`}>{STAGE_LABEL[r.stage]}</span>

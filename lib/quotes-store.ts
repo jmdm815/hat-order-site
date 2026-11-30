@@ -160,8 +160,11 @@ export type QuoteRecord = {
   // status "invoice" so payments, pay links and the invoice PDF work as-is,
   // and they're left out of the classic Quotes/Invoices lists.
   order?: OrderInfo;
-  // Mock-up approval requests sent to the customer (see /approve/[token]).
+  // Mock-up approval requests sent to the customer (see /approve/[token]),
+  // plus approvals the shop recorded by hand.
   approvals?: MockupApproval[];
+  // The shop decided this order doesn't need a mock-up approval.
+  approvalWaived?: { at: string; note?: string };
 };
 
 export type OrderStage = "quote" | "order" | "invoiced" | "paid" | "done";
@@ -183,6 +186,15 @@ export type OrderInfo = {
   sent?: OrderSentDoc[];
 };
 
+export type ApprovalMethod = "in_person" | "text" | "email" | "phone" | "other";
+export const APPROVAL_METHOD_LABEL: Record<ApprovalMethod, string> = {
+  in_person: "In person",
+  text: "Text message",
+  email: "Email",
+  phone: "Phone call",
+  other: "Other",
+};
+
 export type ApprovalCheckId = "spelling" | "colors" | "artwork" | "placement" | "final";
 export const APPROVAL_CHECKS: { id: ApprovalCheckId; text: string }[] = [
   { id: "spelling", text: "I checked the spelling of every word, name, phone number and email in the design." },
@@ -201,6 +213,8 @@ export type MockupApproval = {
   // The exact images the customer is approving, frozen at send time.
   mockups: { id: string; blobUrl: string; label?: string }[];
   status: "pending" | "approved" | "changes" | "cancelled";
+  // Set when the shop marked it approved by hand (no link answered).
+  manual?: { method: ApprovalMethod };
   response?: {
     at: string;
     name: string;
@@ -1502,4 +1516,47 @@ export function cancelApproval(recordId: string, approvalId: string) {
     if (!list.some((a) => a.id === approvalId && a.status === "pending")) return null;
     return { ...r, approvals: list.map((a) => (a.id === approvalId ? { ...a, status: "cancelled" as const } : a)) };
   });
+}
+
+// The shop records an approval it got some other way (text, in person…).
+// Any link still waiting is cancelled so the customer can't answer it later.
+export function addManualApproval(
+  recordId: string,
+  entry: { id: string; method: ApprovalMethod; name: string; note?: string; mockups: MockupApproval["mockups"] }
+) {
+  return mutateRecord(recordId, (r) => {
+    const at = new Date().toISOString();
+    const approval: MockupApproval = {
+      id: entry.id,
+      token: "",
+      tokenHash: "",
+      createdAt: at,
+      mockups: entry.mockups,
+      status: "approved",
+      manual: { method: entry.method },
+      response: { at, name: entry.name, ...(entry.note ? { note: entry.note } : {}) },
+    };
+    const list = (r.approvals ?? []).map((a) => (a.status === "pending" ? { ...a, status: "cancelled" as const } : a));
+    const { approvalWaived: _w, ...rest } = r;
+    void _w;
+    return { ...rest, approvals: [...list, approval].slice(-30) };
+  });
+}
+
+export function setApprovalWaived(recordId: string, waived: boolean, note?: string) {
+  return mutateRecord(recordId, (r) => {
+    if (waived) return { ...r, approvalWaived: { at: new Date().toISOString(), ...(note ? { note } : {}) } };
+    const { approvalWaived: _w, ...rest } = r;
+    void _w;
+    return rest;
+  });
+}
+
+/** One word for lists: where this record stands on mock-up approval. */
+export function approvalState(r: QuoteRecord): "approved" | "pending" | "changes" | "waived" | "none" {
+  const list = (r.approvals ?? []).filter((a) => a.status !== "cancelled");
+  if (list.some((a) => a.status === "pending")) return "pending";
+  const last = list[list.length - 1];
+  if (last) return last.status === "approved" ? "approved" : "changes";
+  return r.approvalWaived ? "waived" : "none";
 }

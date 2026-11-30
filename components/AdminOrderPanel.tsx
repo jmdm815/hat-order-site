@@ -2,9 +2,18 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import type { MockupApproval, OrderStage, QuoteRecord } from "@/lib/quotes-store";
+import type { ApprovalMethod, MockupApproval, OrderStage, QuoteRecord } from "@/lib/quotes-store";
 import { mockupSrc } from "@/lib/mockup-src";
 import { STAGE_LABEL, STAGE_CHIP } from "@/components/AdminOrdersList";
+
+const METHODS: { id: ApprovalMethod; label: string }[] = [
+  { id: "text", label: "Text message" },
+  { id: "email", label: "Email" },
+  { id: "phone", label: "Phone call" },
+  { id: "in_person", label: "In person" },
+  { id: "other", label: "Other" },
+];
+const methodLabel = (m: ApprovalMethod) => METHODS.find((x) => x.id === m)?.label ?? "Other";
 
 const STAGES: OrderStage[] = ["quote", "order", "invoiced", "paid", "done"];
 const fmtDay = (iso?: string) => (iso ? new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "");
@@ -176,6 +185,10 @@ function MockupApprovals({ record, setRecord }: { record: QuoteRecord; setRecord
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [copied, setCopied] = useState("");
+  const [manualOpen, setManualOpen] = useState(false);
+  const [method, setMethod] = useState<ApprovalMethod>("text");
+  const [manualName, setManualName] = useState(record.computed.customerName ?? "");
+  const [manualNote, setManualNote] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
   const approvals = [...(record.approvals ?? [])].reverse();
   const origin = typeof window === "undefined" ? "" : window.location.origin;
@@ -223,6 +236,47 @@ function MockupApprovals({ record, setRecord }: { record: QuoteRecord; setRecord
     }
   }
 
+  async function markManual() {
+    setBusy("manual");
+    setError("");
+    try {
+      const r = await fetch(`/api/admin/quotes/${record.id}/approvals`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ manual: true, method, name: manualName, note: manualNote, mockupIds: picked }),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error);
+      setRecord(d.record);
+      setManualOpen(false);
+      setManualNote("");
+      setPicked([]);
+    } catch (e) {
+      setError(e instanceof Error && e.message ? e.message : "Couldn't save that.");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function setWaived(waived: boolean) {
+    setBusy("waive");
+    setError("");
+    try {
+      const r = await fetch(`/api/admin/quotes/${record.id}/approvals`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ waived }),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error);
+      setRecord(d.record);
+    } catch (e) {
+      setError(e instanceof Error && e.message ? e.message : "Couldn't save that.");
+    } finally {
+      setBusy("");
+    }
+  }
+
   async function cancel(a: MockupApproval) {
     setBusy(a.id);
     try {
@@ -265,7 +319,17 @@ function MockupApprovals({ record, setRecord }: { record: QuoteRecord; setRecord
       <h2 className="text-[17px] font-bold text-admin-ink">Mock-up approval</h2>
       <p className="text-[13px] text-admin-ink/65 mt-0.5">
         Send the customer a link. They check spelling, colors, artwork and placement, then sign off with their name and initials.
+        Optional, but worth doing on every order.
       </p>
+
+      {record.approvalWaived && (
+        <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl bg-admin-ink/[0.05] px-3 py-2.5">
+          <span className="text-[14px] text-admin-ink">Marked not needed for this order on {fmtDay(record.approvalWaived.at)}.</span>
+          <button type="button" onClick={() => setWaived(false)} disabled={busy === "waive"} className="ml-auto text-[14px] font-semibold text-admin-accent underline">
+            Undo
+          </button>
+        </div>
+      )}
 
       {mockups.length > 0 ? (
         <>
@@ -334,6 +398,58 @@ function MockupApprovals({ record, setRecord }: { record: QuoteRecord; setRecord
           </button>
         </>
       )}
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button type="button" onClick={() => setManualOpen((o) => !o)} aria-expanded={manualOpen} className={`${btnLine} !h-10 !text-[14px]`}>
+          Mark approved manually
+        </button>
+        {!record.approvalWaived && !approvals.some((a) => a.status === "approved") && (
+          <button type="button" onClick={() => setWaived(true)} disabled={busy === "waive"} className={`${btnLine} !h-10 !text-[14px]`}>
+            Not needed for this order
+          </button>
+        )}
+      </div>
+
+      {manualOpen && (
+        <div className="mt-3 rounded-xl border border-admin-ink/15 p-3 space-y-3">
+          <p className="text-[13px] text-admin-ink/70">
+            For an approval you got another way. {approvals.some((a) => a.status === "pending") ? "Any link still waiting will be cancelled." : ""}
+          </p>
+          <div className="flex flex-col gap-1">
+            <span className="text-[13px] text-admin-ink/65">How did they approve it?</span>
+            <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="How they approved it">
+              {METHODS.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={method === m.id}
+                  onClick={() => setMethod(m.id)}
+                  className={`h-10 px-3 rounded-full text-[14px] font-semibold border ${method === m.id ? "bg-admin-accent text-admin-accent-ink border-admin-accent" : "border-admin-ink/20 text-admin-ink"}`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <label className="flex flex-col gap-1">
+            <span className="text-[13px] text-admin-ink/65">Who approved it</span>
+            <input value={manualName} onChange={(e) => setManualName(e.target.value)} className="h-11 rounded-xl border border-admin-ink/20 px-3 text-[15px]" />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-[13px] text-admin-ink/65">Note (optional)</span>
+            <input
+              value={manualNote}
+              onChange={(e) => setManualNote(e.target.value)}
+              placeholder="Replied “looks good” by text at 3:10 PM"
+              className="h-11 rounded-xl border border-admin-ink/20 px-3 text-[15px]"
+            />
+          </label>
+          <button type="button" onClick={markManual} disabled={busy === "manual" || manualName.trim().length < 2} className={`${btnMain} w-full`}>
+            {busy === "manual" ? "Saving…" : "Save as approved"}
+          </button>
+        </div>
+      )}
+
       {error && <p className="mt-2 text-sm text-red-600">{error}</p>}
 
       {approvals.length > 0 && (
@@ -345,10 +461,17 @@ function MockupApprovals({ record, setRecord }: { record: QuoteRecord; setRecord
                 <div className="flex flex-wrap items-center gap-2">
                   <span className={`px-2.5 py-0.5 rounded-full text-[13px] font-semibold ${cls}`}>{label}</span>
                   <span className="text-[13px] text-admin-ink/65">
-                    Sent {fmtDay(a.createdAt)} · {a.mockups.length} image{a.mockups.length === 1 ? "" : "s"}
+                    {a.manual ? `Marked by the shop · ${methodLabel(a.manual.method)}` : `Sent ${fmtDay(a.createdAt)}`}
+                    {a.mockups.length ? ` · ${a.mockups.length} image${a.mockups.length === 1 ? "" : "s"}` : ""}
                   </span>
                 </div>
-                {a.status === "approved" && a.response && (
+                {a.manual && a.response && (
+                  <p className="mt-1.5 text-[14px] text-admin-ink">
+                    Approved by <strong>{a.response.name}</strong> ({methodLabel(a.manual.method).toLowerCase()}), recorded {fmtTime(a.response.at)}
+                    {a.response.note ? `: “${a.response.note}”` : ""}
+                  </p>
+                )}
+                {!a.manual && a.status === "approved" && a.response && (
                   <p className="mt-1.5 text-[14px] text-admin-ink">
                     Approved by <strong>{a.response.name}</strong> (initials <strong>{a.response.initials}</strong>) on {fmtTime(a.response.at)}
                   </p>
