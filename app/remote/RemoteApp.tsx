@@ -423,6 +423,8 @@ function Viewer({ iceServers: initialIce, screen, onClose }: { iceServers: RTCIc
     setWinsLoading(true);
     setShowWins(true);
     send({ t: "windows" });
+    // Older Mac app versions never answer; don't spin forever.
+    setTimeout(() => setWinsLoading((l) => { if (l) flash("The Mac didn't send its windows. Restart JM Remote on the Mac."); return false; }), 8000);
   }
   function pick(id: number | null, title: string) {
     send({ t: "pick", id });
