@@ -2241,9 +2241,12 @@ export default function AdminQuoteBuilder({
   // cancelling it.
   const skipNextAutosaveRef = useRef(true);
   const autosavePendingRef = useRef(false);
-  const saveQuoteRef = useRef<() => void>(() => {});
+  const saveQuoteRef = useRef<(opts?: { force?: boolean }) => void>(() => {});
+  const saveInFlightRef = useRef(false);
+  const saveQueuedRef = useRef<null | "normal" | "force">(null);
+  const lastSavedBodyRef = useRef<string | null>(null);
   useEffect(() => {
-    saveQuoteRef.current = () => saveQuote();
+    saveQuoteRef.current = (opts) => saveQuote(opts);
   });
   useEffect(() => {
     if (skipNextAutosaveRef.current) {
@@ -2344,6 +2347,19 @@ export default function AdminQuoteBuilder({
   async function saveQuote(opts?: { force?: boolean }) {
     // Autosave stays quiet while a conflict is waiting on the admin's choice.
     if (editConflict && !opts?.force) return;
+    // One save at a time: opening an invoice used to fire several background
+    // saves at once (each takes seconds), and overlapping saves could undo a
+    // payment recorded meanwhile. A save asked for mid-flight runs once after.
+    if (saveInFlightRef.current) {
+      saveQueuedRef.current = opts?.force ? "force" : saveQueuedRef.current || "normal";
+      return;
+    }
+    // Nothing changed since the last save: skip it.
+    if (activeRecord && !opts?.force) {
+      const body = JSON.stringify(buildQuoteInput());
+      if (body === lastSavedBodyRef.current) return;
+    }
+    saveInFlightRef.current = true;
     setSaving(true);
     setSaveMessage(null);
     setQuoteError(null);
@@ -2353,10 +2369,11 @@ export default function AdminQuoteBuilder({
       if (isUpdate && !opts?.force && activeRecord!.contentUpdatedAt) {
         headers["x-expected-updated-at"] = activeRecord!.contentUpdatedAt;
       }
+      const sentBody = JSON.stringify(buildQuoteInput());
       const res = await fetch(isUpdate ? `/api/admin/quotes/${activeRecord!.id}` : "/api/admin/quotes", {
         method: isUpdate ? "PUT" : "POST",
         headers,
-        body: JSON.stringify(isUpdate ? buildQuoteInput() : { ...buildQuoteInput(), kind: createAs }),
+        body: isUpdate ? sentBody : JSON.stringify({ ...buildQuoteInput(), kind: createAs }),
       });
       const data = await res.json();
       if (res.status === 409 && data.conflict) {
@@ -2368,6 +2385,7 @@ export default function AdminQuoteBuilder({
         return;
       }
       const record = data.record as QuoteRecord;
+      lastSavedBodyRef.current = sentBody;
       setEditConflict(null);
       setActiveRecord(record);
       setQuote(record.computed);
@@ -2380,6 +2398,10 @@ export default function AdminQuoteBuilder({
       setQuoteError("Failed to save quote — check your connection and try again.");
     } finally {
       setSaving(false);
+      saveInFlightRef.current = false;
+      const queued = saveQueuedRef.current;
+      saveQueuedRef.current = null;
+      if (queued) setTimeout(() => saveQuoteRef.current(queued === "force" ? { force: true } : undefined), 0);
     }
   }
 

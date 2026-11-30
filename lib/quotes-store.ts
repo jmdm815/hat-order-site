@@ -1,4 +1,4 @@
-import { put, list, del } from "@vercel/blob";
+import { put, list, BlobPreconditionFailedError, del } from "@vercel/blob";
 import { v4 as uuid } from "uuid";
 import { createHash } from "node:crypto";
 import { ComputedQuote, QuoteInput } from "./quote";
@@ -429,6 +429,83 @@ async function readRecord(id: string): Promise<QuoteRecord | null> {
   return fetchBlobJson<QuoteRecord>(pathFor(id));
 }
 
+// Read a record together with the ETag of the exact copy that was read, so
+// a later write can say "only if nobody saved in between" (ifMatch).
+async function readRecordVersioned(id: string): Promise<{ record: QuoteRecord | null; etag?: string }> {
+  await migrateLegacyIfNeeded();
+  if (!isPersistent()) return { record: memoryIndex?.get(id) ?? null };
+  const norm = (e: string | null | undefined) => (e ?? "").replace(/^W\//, "").replace(/"/g, "");
+  try {
+    const pathname = pathFor(id);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const { blobs } = await list({ prefix: pathname, limit: 1 });
+      const match = blobs.find((b) => b.pathname === pathname);
+      if (!match) return { record: null };
+      const sep = match.url.includes("?") ? "&" : "?";
+      const res = await fetch(`${match.url}${sep}t=${Date.now()}`, {
+        cache: "no-store",
+        headers: { Authorization: `Bearer ${process.env.BLOB_READ_WRITE_TOKEN}` },
+      });
+      if (!res.ok) return { record: null };
+      const record = (await res.json()) as QuoteRecord;
+      // The listed ETag is the one ifMatch understands. If the copy we
+      // downloaded says it's a different version, the two reads disagree
+      // (a save just landed): read again instead of pairing them.
+      const served = res.headers.get("etag");
+      if (served && norm(served) !== norm(match.etag) && attempt < 2) {
+        await new Promise((r) => setTimeout(r, 200));
+        continue;
+      }
+      return { record, etag: match.etag || undefined };
+    }
+    return { record: null };
+  } catch (err) {
+    console.error(`quotes-store: versioned read failed (${id})`, err);
+    return { record: null };
+  }
+}
+
+// Read-modify-write that can't overwrite someone else's save. Two requests
+// touching the same record at once (e.g. the editor's background save and
+// "Record payment") used to race: the slower one wrote back the copy it had
+// read, silently erasing the other's change (a recorded check vanished this
+// way). Now the write only lands if the record is unchanged since it was
+// read; otherwise it re-reads and applies the change again.
+// `change` returns the new record, or null to leave the record as it is.
+async function atomicUpdate(
+  id: string,
+  change: (record: QuoteRecord) => QuoteRecord | null
+): Promise<{ record: QuoteRecord | null; persisted: boolean }> {
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const { record: existing, etag } = await readRecordVersioned(id);
+    if (!existing) return { record: null, persisted: true };
+    const next = change(existing);
+    if (!next) return { record: existing, persisted: true };
+    if (!memoryIndex) memoryIndex = new Map();
+    memoryIndex.set(next.id, next);
+    if (!isPersistent()) return { record: next, persisted: false };
+    try {
+      await put(pathFor(next.id), JSON.stringify(next), {
+        access: "private",
+        addRandomSuffix: false,
+        allowOverwrite: true,
+        contentType: "application/json",
+        ...(etag ? { ifMatch: etag } : {}),
+      });
+      return { record: next, persisted: true };
+    } catch (err) {
+      if (err instanceof BlobPreconditionFailedError) {
+        await new Promise((r) => setTimeout(r, 150 + Math.random() * 250 * (attempt + 1)));
+        continue;
+      }
+      console.error("quotes-store: blob write failed", err);
+      return { record: next, persisted: false };
+    }
+  }
+  console.error(`quotes-store: gave up saving ${id} after repeated conflicts`);
+  return { record: null, persisted: false };
+}
+
 async function writeRecord(record: QuoteRecord): Promise<{ persisted: boolean }> {
   if (!memoryIndex) memoryIndex = new Map();
   memoryIndex.set(record.id, record);
@@ -691,20 +768,18 @@ export async function updateQuoteContent(
   input: QuoteInput,
   computed: ComputedQuote
 ): Promise<{ record: QuoteRecord | null; persisted: boolean }> {
-  const existing = await readRecord(id);
-  if (!existing) return { record: null, persisted: true };
-  const now = new Date().toISOString();
-  // Keep stable line ids (job-folder mock-up links point at them) even when
-  // the caller didn't send them back, and align computed lines with them.
-  const updated: QuoteRecord = ensureLineIds({
-    ...existing,
-    input: { ...input, lines: inheritLineIds(existing.input.lines, input.lines) },
-    computed,
-    updatedAt: now,
-    contentUpdatedAt: now,
+  return atomicUpdate(id, (existing) => {
+    const now = new Date().toISOString();
+    // Keep stable line ids (job-folder mock-up links point at them) even when
+    // the caller didn't send them back, and align computed lines with them.
+    return ensureLineIds({
+      ...existing,
+      input: { ...input, lines: inheritLineIds(existing.input.lines, input.lines) },
+      computed,
+      updatedAt: now,
+      contentUpdatedAt: now,
+    });
   });
-  const { persisted } = await writeRecord(updated);
-  return { record: updated, persisted };
 }
 
 // Link (or unlink, with null) a quote/invoice to a saved customer — the
@@ -941,8 +1016,8 @@ export async function setInvoicePaymentStatus(
   id: string,
   invoiceStatus: InvoicePaymentStatus
 ): Promise<{ record: QuoteRecord | null; persisted: boolean }> {
-  const existing = await readRecord(id);
-  if (!existing || existing.status !== "invoice") return { record: null, persisted: true };
+  const result = await atomicUpdate(id, (existing) => {
+  if (existing.status !== "invoice") return null;
   const now = new Date().toISOString();
   const updated: QuoteRecord = {
     ...existing,
@@ -964,8 +1039,11 @@ export async function setInvoicePaymentStatus(
     paidAt: invoiceStatus === "paid" ? now : undefined,
     updatedAt: now,
   };
-  const { persisted } = await writeRecord(updated);
-  return { record: updated, persisted };
+  return updated;
+  });
+  // Callers treat a non-invoice as "not found".
+  if (result.record && result.record.status !== "invoice") return { record: null, persisted: true };
+  return result;
 }
 
 // Stores a freshly-created (or refreshed-in-place) Square "Pay online"
@@ -1120,23 +1198,24 @@ export async function recordInvoicePayment(
     note?: string;
   }
 ): Promise<{ record: QuoteRecord | null; persisted: boolean }> {
-  const existing = await readRecord(id);
-  if (!existing) return { record: null, persisted: true };
-
+  const entryId = uuid();
+  return atomicUpdate(id, (existing) => {
   if (payment.transactionId && existing.payments?.some((p) => p.transactionId === payment.transactionId)) {
-    return { record: existing, persisted: true };
+    return null;
   }
 
   if (
     payment.squarePaymentId &&
     existing.payments?.some((p) => p.squarePaymentId === payment.squarePaymentId)
   ) {
-    return { record: existing, persisted: true };
+    return null;
   }
+  // A retry after a conflict must not add the same entry twice.
+  if (existing.payments?.some((p) => p.id === entryId)) return null;
 
   const now = new Date().toISOString();
   const entry: InvoicePaymentEntry = {
-    id: uuid(),
+    id: entryId,
     amount: payment.amount,
     method: payment.method,
     squarePaymentId: payment.squarePaymentId,
@@ -1170,8 +1249,8 @@ export async function recordInvoicePayment(
     paidAt: invoiceStatus === "paid" ? now : existing.paidAt,
     updatedAt: now,
   };
-  const { persisted } = await writeRecord(updated);
-  return { record: updated, persisted };
+  return updated;
+  });
 }
 
 // Sets (or clears) the transaction ID / note on one already-recorded
@@ -1182,9 +1261,9 @@ export async function updatePaymentDetails(
   paymentId: string,
   details: { transactionId?: string | null; note?: string | null }
 ): Promise<{ record: QuoteRecord | null; payment: InvoicePaymentEntry | null; persisted: boolean }> {
-  const existing = await readRecord(id);
-  if (!existing) return { record: null, payment: null, persisted: true };
   let found: InvoicePaymentEntry | null = null;
+  const result = await atomicUpdate(id, (existing) => {
+  found = null;
   const payments = (existing.payments ?? []).map((p) => {
     if (p.id !== paymentId) return p;
     const next: InvoicePaymentEntry = { ...p };
@@ -1199,10 +1278,10 @@ export async function updatePaymentDetails(
     found = next;
     return next;
   });
-  if (!found) return { record: existing, payment: null, persisted: true };
-  const updated: QuoteRecord = { ...existing, payments, updatedAt: new Date().toISOString() };
-  const { persisted } = await writeRecord(updated);
-  return { record: updated, payment: found, persisted };
+  if (!found) return null;
+  return { ...existing, payments, updatedAt: new Date().toISOString() };
+  });
+  return { ...result, payment: found };
 }
 
 // Clears every recorded payment and resets a record back to unpaid — the
@@ -1212,18 +1291,14 @@ export async function updatePaymentDetails(
 export async function resetInvoicePayments(
   id: string
 ): Promise<{ record: QuoteRecord | null; persisted: boolean }> {
-  const existing = await readRecord(id);
-  if (!existing) return { record: null, persisted: true };
-  const updated: QuoteRecord = {
+  return atomicUpdate(id, (existing) => ({
     ...existing,
     amountPaid: 0,
     payments: [],
     invoiceStatus: existing.status === "invoice" ? "unpaid" : existing.invoiceStatus,
     paidAt: undefined,
     updatedAt: new Date().toISOString(),
-  };
-  const { persisted } = await writeRecord(updated);
-  return { record: updated, persisted };
+  }));
 }
 
 
@@ -1428,13 +1503,10 @@ async function mutateRecord(
   id: string,
   change: (record: QuoteRecord) => QuoteRecord | null
 ): Promise<{ record: QuoteRecord | null; persisted: boolean }> {
-  const existing = await readRecord(id);
-  if (!existing) return { record: null, persisted: true };
-  const next = change(existing);
-  if (!next) return { record: existing, persisted: true };
-  const updated = { ...next, updatedAt: new Date().toISOString() };
-  const { persisted } = await writeRecord(updated);
-  return { record: updated, persisted };
+  return atomicUpdate(id, (existing) => {
+    const next = change(existing);
+    return next ? { ...next, updatedAt: new Date().toISOString() } : null;
+  });
 }
 
 export function setOrderStage(id: string, stage: OrderStage) {
