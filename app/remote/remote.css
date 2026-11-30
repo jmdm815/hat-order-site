@@ -39,7 +39,8 @@
 .jmr .ibtn.on { background: var(--ink); color: var(--bg); }
 .jmr .ibtn.danger { border-color: transparent; background: var(--red); color: #fff; }
 .jmr .stage { position: relative; flex: 1; overflow: auto; -webkit-overflow-scrolling: touch; touch-action: pan-x pan-y; display: flex; align-items: flex-start; justify-content: center; }
-.jmr .stage video { display: block; margin: auto; flex: none; max-width: none; background: #111; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.jmr .vwrap { position: relative; margin: auto; flex: none; }
+.jmr .stage video { display: block; flex: none; max-width: none; background: #111; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .jmr .scroll-strip { position: absolute; right: 0; top: 0; bottom: 0; width: 46px; touch-action: none; background: linear-gradient(to left, rgba(15, 23, 48, 0.55), rgba(15, 23, 48, 0)); display: flex; align-items: center; justify-content: center; }
 .jmr .scroll-strip span { writing-mode: vertical-rl; font-size: 11px; font-weight: 700; color: rgba(255, 255, 255, 0.7); letter-spacing: 0.1em; }
 .jmr .overlay-msg { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 24px; color: var(--muted); }
@@ -48,3 +49,6 @@
 .jmr .kbd-row form { display: flex; gap: 6px; flex: 1; }
 .jmr .kbd input { flex: 1; min-width: 0; min-height: 44px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); padding: 0 12px; font-size: 16px; }
 .jmr .toast { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); background: rgba(15, 23, 48, 0.92); border: 1px solid var(--line); padding: 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; pointer-events: none; }
+
+.jmr .cursor-ring { position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 2px rgba(15, 23, 48, 0.7); pointer-events: none; }
+.jmr .ibtn.mode { font-size: 13px; font-weight: 700; padding: 0 10px; }

@@ -42,6 +42,8 @@ function Brand() {
 export default function RemoteApp() {
   const [status, setStatus] = useState<Status | null>(null);
   const [view, setView] = useState<"home" | "pair" | "viewer">("home");
+  const viewRef = useRef(view);
+  useEffect(() => { viewRef.current = view; }, [view]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -56,7 +58,7 @@ export default function RemoteApp() {
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- first load of server status
     refresh();
-    const t = setInterval(() => { if (document.visibilityState === "visible") refresh(); }, 8000);
+    const t = setInterval(() => { if (document.visibilityState === "visible" && viewRef.current !== "viewer") refresh(); }, 8000);
     return () => clearInterval(t);
   }, [refresh]);
 
@@ -173,7 +175,14 @@ type InputMsg =
   | { t: "ping" }
   | { t: "bye" };
 
-function Viewer({ iceServers, screen, onClose }: { iceServers: RTCIceServer[]; screen: { w: number; h: number } | null; onClose: () => void }) {
+function Viewer({ iceServers: initialIce, screen, onClose }: { iceServers: RTCIceServer[]; screen: { w: number; h: number } | null; onClose: () => void }) {
+  // Keep the first list: a new array would restart the connection.
+  const [iceServers] = useState(initialIce);
+  const [attempt, setAttempt] = useState(0);
+  const retries = useRef(0);
+  const [mode, setMode] = useState<"trackpad" | "touch">("trackpad");
+  const cursor = useRef({ x: 0.5, y: 0.5 });
+  const [cursorPos, setCursorPos] = useState({ x: 0.5, y: 0.5 });
   const videoRef = useRef<HTMLVideoElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
@@ -206,7 +215,23 @@ function Viewer({ iceServers, screen, onClose }: { iceServers: RTCIceServer[]; s
     const dc = pc.createDataChannel("input", { ordered: true });
     dcRef.current = dc;
     const ping = setInterval(() => send({ t: "ping" }), 10_000);
-    dc.onclose = () => { if (!cancelled) { setPhase("ended"); setMessage("The connection ended."); } };
+    dc.onopen = () => { retries.current = 0; send({ t: "move", ...cursor.current }); };
+    // A dropped connection reconnects on its own, up to 3 times in a row.
+    let dropped = false;
+    const drop = (why: string) => {
+      if (cancelled || dropped) return;
+      dropped = true;
+      if (retries.current < 3) {
+        retries.current += 1;
+        setPhase("connecting");
+        setMessage("Connection dropped. Reconnecting…");
+        setTimeout(() => { if (!cancelled) setAttempt((a) => a + 1); }, 1200);
+      } else {
+        setPhase("ended");
+        setMessage(why);
+      }
+    };
+    dc.onclose = () => drop("The connection ended.");
 
     pc.ontrack = (ev) => {
       const v = videoRef.current;
@@ -216,7 +241,7 @@ function Viewer({ iceServers, screen, onClose }: { iceServers: RTCIceServer[]; s
     };
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === "connected") setPhase("live");
-      if (pc.connectionState === "failed") { setPhase("ended"); setMessage("Couldn't connect to the Mac directly. Check that both have internet and try again."); }
+      if (pc.connectionState === "failed") drop("Couldn't connect to the Mac directly. Check that both have internet and try again.");
       if (pc.connectionState === "disconnected") setMessage("Connection dropped. Reconnecting…");
     };
 
@@ -254,7 +279,7 @@ function Viewer({ iceServers, screen, onClose }: { iceServers: RTCIceServer[]; s
       try { if (dc.readyState === "open") dc.send(JSON.stringify({ t: "bye" })); } catch { /* closing */ }
       pc.close();
     };
-  }, [iceServers, send]);
+  }, [iceServers, send, attempt]);
 
   // ---- fit to width
   useEffect(() => {
@@ -278,13 +303,31 @@ function Viewer({ iceServers, screen, onClose }: { iceServers: RTCIceServer[]; s
     return { x: Math.min(1, Math.max(0, (clientX - r.left) / r.width)), y: Math.min(1, Math.max(0, (clientY - r.top) / r.height)) };
   };
 
+  // Trackpad mode: dragging moves the Mac pointer, a tap clicks where it is.
+  const drag = useRef<{ x: number; y: number; t: number; sent: number } | null>(null);
+  const keepCursorInView = (c: { x: number; y: number }) => {
+    const st = stageRef.current, v = videoRef.current;
+    if (!st || !v || zoom <= 1) return;
+    const r = v.getBoundingClientRect(), sr = st.getBoundingClientRect();
+    const px = r.left + c.x * r.width, py = r.top + c.y * r.height, pad = 40;
+    if (px < sr.left + pad) st.scrollLeft -= sr.left + pad - px;
+    if (px > sr.right - pad - 46) st.scrollLeft += px - (sr.right - pad - 46);
+    if (py < sr.top + pad) st.scrollTop -= sr.top + pad - py;
+    if (py > sr.bottom - pad) st.scrollTop += py - (sr.bottom - pad);
+  };
+  const where = (clientX: number, clientY: number) => (mode === "trackpad" ? { ...cursor.current } : norm(clientX, clientY));
+
   function onPointerDown(e: React.PointerEvent) {
     if (phase !== "live" || !e.isPrimary) return;
     const { clientX, clientY } = e;
+    if (mode === "trackpad") {
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      drag.current = { x: clientX, y: clientY, t: Date.now(), sent: 0 };
+    }
     const timer = setTimeout(() => {
       if (!press.current || press.current.moved) return;
       press.current.long = true;
-      const p = norm(clientX, clientY);
+      const p = where(clientX, clientY);
       send({ t: "click", ...p, b: "right", n: 1 });
       navigator.vibrate?.(15);
       flash("Right-click");
@@ -293,15 +336,32 @@ function Viewer({ iceServers, screen, onClose }: { iceServers: RTCIceServer[]; s
   }
   function onPointerMove(e: React.PointerEvent) {
     const p = press.current;
-    if (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) > 10) p.moved = true;
+    if (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) > (mode === "trackpad" ? 6 : 10)) p.moved = true;
+    const d = drag.current;
+    if (mode !== "trackpad" || !d || !videoRef.current || !p?.moved) return;
+    const now = Date.now();
+    const dx = e.clientX - d.x, dy = e.clientY - d.y;
+    const speed = Math.hypot(dx, dy) / Math.max(1, now - d.t); // px per ms
+    const gain = 1.3 + Math.min(1.7, speed * 0.9); // faster swipes go farther
+    const r = videoRef.current.getBoundingClientRect();
+    const c = cursor.current;
+    c.x = Math.min(1, Math.max(0, c.x + (dx * gain) / r.width));
+    c.y = Math.min(1, Math.max(0, c.y + (dy * gain) / r.height));
+    d.x = e.clientX; d.y = e.clientY; d.t = now;
+    setCursorPos({ ...c });
+    lastPos.current = { ...c };
+    keepCursorInView(c);
+    if (now - d.sent > 20) { send({ t: "move", ...c }); d.sent = now; }
   }
   function endPress(e: React.PointerEvent, cancelled: boolean) {
     const p = press.current;
     press.current = null;
+    if (drag.current) { if (p?.moved) send({ t: "move", ...cursor.current }); drag.current = null; }
     if (!p) return;
     if (p.timer) clearTimeout(p.timer);
     if (cancelled || p.moved || p.long || Date.now() - p.t > 500) return;
-    const pos = norm(e.clientX, e.clientY);
+    const pos = where(e.clientX, e.clientY);
+    if (mode === "touch") { cursor.current = { ...pos }; setCursorPos(pos); }
     const prev = lastTap.current;
     const isDouble = prev && Date.now() - prev.t < 350 && Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < 30;
     send({ t: "click", ...pos, b: "left", n: isDouble ? 2 : 1 });
@@ -324,7 +384,7 @@ function Viewer({ iceServers, screen, onClose }: { iceServers: RTCIceServer[]; s
     s.y = e.clientY;
   }
   // remember where the last tap was, so scrolling happens over that spot
-  const rememberPos = (e: React.PointerEvent) => { if (videoRef.current && phase === "live") lastPos.current = norm(e.clientX, e.clientY); };
+  const rememberPos = (e: React.PointerEvent) => { if (videoRef.current && phase === "live") lastPos.current = mode === "trackpad" ? { ...cursor.current } : norm(e.clientX, e.clientY); };
 
   function typeText(e: React.FormEvent) {
     e.preventDefault();
@@ -341,6 +401,9 @@ function Viewer({ iceServers, screen, onClose }: { iceServers: RTCIceServer[]; s
           <span className={`dot ${phase === "live" ? "on" : "off"}`} aria-hidden="true" />
           {phase === "live" ? "Mac mini" : phase === "connecting" ? "Connecting…" : "Disconnected"}
         </span>
+        <button className="ibtn mode" aria-label={mode === "trackpad" ? "Trackpad mode: drag to move the pointer. Switch to touch mode" : "Touch mode: tap where you want to click. Switch to trackpad mode"} onClick={() => setMode((m) => (m === "trackpad" ? "touch" : "trackpad"))}>
+          {mode === "trackpad" ? "Trackpad" : "Touch"}
+        </button>
         <button className="ibtn" aria-label="Zoom out" onClick={() => setZoom((z) => Math.max(1, z - 0.5))} disabled={zoom <= 1}>−</button>
         <button className="ibtn" aria-label="Zoom in" onClick={() => setZoom((z) => Math.min(4, z + 0.5))}>+</button>
         <button className={`ibtn ${kbd ? "on" : ""}`} aria-label="Keyboard" aria-pressed={kbd} onClick={() => setKbd((k) => !k)}>
@@ -350,6 +413,7 @@ function Viewer({ iceServers, screen, onClose }: { iceServers: RTCIceServer[]; s
       </div>
 
       <div className="stage" ref={stageRef}>
+        <div className="vwrap" style={{ width: videoW, height: videoH }}>
         <video
           ref={videoRef}
           playsInline
@@ -357,14 +421,18 @@ function Viewer({ iceServers, screen, onClose }: { iceServers: RTCIceServer[]; s
           autoPlay
           width={videoW}
           height={videoH}
-          style={{ width: videoW, height: videoH }}
           onLoadedMetadata={(e) => { const v = e.currentTarget; if (v.videoWidth && v.videoHeight) setAspect(v.videoWidth / v.videoHeight); }}
           onPointerDown={(e) => { rememberPos(e); onPointerDown(e); }}
           onPointerMove={onPointerMove}
           onPointerUp={(e) => endPress(e, false)}
           onPointerCancel={(e) => endPress(e, true)}
           onContextMenu={(e) => e.preventDefault()}
+          style={{ width: videoW, height: videoH, touchAction: mode === "trackpad" ? "none" : undefined }}
         />
+        {phase === "live" && mode === "trackpad" && (
+          <span className="cursor-ring" aria-hidden="true" style={{ left: cursorPos.x * videoW, top: cursorPos.y * videoH }} />
+        )}
+        </div>
         {phase !== "live" && (
           <div className="overlay-msg">
             <div>
