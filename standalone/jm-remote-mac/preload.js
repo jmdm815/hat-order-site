@@ -18,4 +18,5 @@ contextBridge.exposeInMainWorld('jm', {
   askAccessibility: () => ipcRenderer.invoke('ask-accessibility'),
   openSettings: (pane) => ipcRenderer.invoke('open-settings', pane),
   disconnect: () => ipcRenderer.invoke('disconnect'),
+  restart: () => ipcRenderer.invoke('restart'),
 });

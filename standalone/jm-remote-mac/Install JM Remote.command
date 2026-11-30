@@ -63,7 +63,7 @@ cat > "$PLIST" <<PL
   <key>Label</key><string>$LABEL</string>
   <key>ProgramArguments</key><array><string>$ELECTRON</string><string>$DEST</string></array>
   <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>KeepAlive</key><true/>
   <key>ProcessType</key><string>Interactive</string>
   <key>StandardOutPath</key><string>$DEST/logs/out.log</string>
   <key>StandardErrorPath</key><string>$DEST/logs/err.log</string>
@@ -80,7 +80,7 @@ JM Remote is running (look for the screen icon in the menu bar).
 One-time setup in the JM Remote window:
   1. Screen Recording: click "Open settings" and turn on "Electron".
   2. Accessibility: click "Allow", then turn on "Electron".
-  3. Quit JM Remote from the menu bar icon. It restarts by itself in a few seconds.
+  3. Click "Restart JM Remote" so macOS applies the permissions.
   4. Click "Pair a phone" and enter the code on your iPhone.
 
 The first time you type from your phone, macOS asks to let "Electron"

@@ -16,6 +16,7 @@ function render(s) {
   $('screenFix').hidden = p.screen === 'granted';
   $('axFix').hidden = !!p.accessibility;
   $('permHint').hidden = p.screen === 'granted' && p.accessibility;
+  $('restartRow').hidden = p.screen === 'granted' && p.accessibility;
 
   const live = s.session && s.session.state === 'live';
   $('live').hidden = !s.session;
@@ -87,6 +88,7 @@ $('cancelPair').onclick = async () => {
 };
 $('removeAll').onclick = async () => { await window.jm.removeDevice(null); loadDevices(); };
 $('disconnect').onclick = () => window.jm.disconnect();
+$('restart').onclick = () => window.jm.restart();
 $('screenFix').onclick = () => window.jm.openSettings('screen');
 $('axFix').onclick = async () => { const ok = await window.jm.askAccessibility(); if (!ok) window.jm.openSettings('accessibility'); };
 

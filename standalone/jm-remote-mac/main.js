@@ -143,6 +143,14 @@ function showStatus() {
   statusWin.on('close', (e) => { if (!quitting) { e.preventDefault(); statusWin.hide(); } });
 }
 
+// Permissions only take effect after a restart.
+function restart() {
+  quitting = true;
+  if (bridge) bridge.kill();
+  app.relaunch();
+  app.exit(0);
+}
+
 function trayIcon() {
   const img = nativeImage.createFromPath(path.join(__dirname, 'trayTemplate.png'));
   img.setTemplateImage(true);
@@ -155,6 +163,7 @@ function buildTray() {
     { label: 'Show JM Remote', click: showStatus },
     { label: 'Pair a phone…', click: () => { showStatus(); setTimeout(() => statusWin && statusWin.webContents.send('state', { ...state, startPair: true }), 300); } },
     { label: 'Disconnect phone', click: () => rtcWin.webContents.send('hangup') },
+    { label: 'Restart JM Remote', click: restart },
     { type: 'separator' },
     { label: 'Quit JM Remote', click: () => { quitting = true; app.quit(); } },
   ]));
@@ -195,7 +204,9 @@ ipcMain.handle('remove-device', async (_e, id) => {
   return true;
 });
 ipcMain.handle('ask-accessibility', () => systemPreferences.isTrustedAccessibilityClient(true));
-ipcMain.handle('open-settings', (_e, pane) => {
+ipcMain.handle('restart', () => restart());
+ipcMain.handle('open-settings', async (_e, pane) => {
+  if (pane === 'screen') await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 1, height: 1 } }).catch(() => {});
   const panes = { screen: 'Privacy_ScreenCapture', accessibility: 'Privacy_Accessibility', automation: 'Privacy_Automation' };
   if (panes[pane]) shell.openExternal(`x-apple.systempreferences:com.apple.preference.security?${panes[pane]}`);
 });
@@ -223,6 +234,12 @@ app.whenReady().then(() => {
 
   rtcWin = new BrowserWindow({ show: false, webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, backgroundThrottling: false } });
   rtcWin.loadFile('rtc.html');
+
+  // macOS only lists an app under Screen & System Audio Recording after it
+  // asks, so ask right away instead of waiting for the first phone.
+  if (systemPreferences.getMediaAccessStatus('screen') !== 'granted') {
+    desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 1, height: 1 } }).catch(() => {});
+  }
 
   buildTray();
   startBridge();
