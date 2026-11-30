@@ -3,10 +3,17 @@
 let pc = null;
 let stream = null;
 let lastHeard = 0;
+let dc = null;
+const VIDEO = { frameRate: { ideal: 24, max: 30 }, width: { max: 1920 } };
+
+function watchEnd(track) {
+  track.onended = () => { if (stream && stream.getVideoTracks()[0] === track) window.jm.captureEnded(); };
+}
 
 function hangup(reason) {
   if (pc) { try { pc.close(); } catch (e) {} }
   pc = null;
+  dc = null;
   if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
   window.jm.rtcState({ state: 'idle', reason: reason || 'ended' });
 }
@@ -24,14 +31,15 @@ function gathered(conn, ms) {
 window.jm.onOffer(async ({ sid, offer, iceServers, device }) => {
   try {
     hangup('replaced');
-    stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 24, max: 30 }, width: { max: 1920 } }, audio: false });
+    stream = await navigator.mediaDevices.getDisplayMedia({ video: VIDEO, audio: false });
     const track = stream.getVideoTracks()[0];
     track.contentHint = 'detail'; // keep text sharp
+    watchEnd(track);
     pc = new RTCPeerConnection({ iceServers });
     pc.addTrack(track, stream);
     const conn = pc;
     conn.ondatachannel = (ev) => {
-      const dc = ev.channel;
+      dc = ev.channel;
       dc.onmessage = (m) => { lastHeard = Date.now(); if (typeof m.data === 'string' && m.data.length < 4000) window.jm.input(m.data); };
       dc.onclose = () => { if (pc === conn) hangup('phone left'); };
     };
@@ -60,6 +68,27 @@ window.jm.onOffer(async ({ sid, offer, iceServers, device }) => {
   } catch (e) {
     window.jm.answer({ sid, error: e && e.message ? e.message : String(e) });
     hangup('error');
+  }
+});
+
+// Messages for the phone (window list, current view).
+window.jm.onToPhone((msg) => { if (dc && dc.readyState === 'open') { try { dc.send(msg); } catch (e) { /* too big or closing */ } } });
+
+// Switch between the whole screen and one window without reconnecting.
+window.jm.onRecapture(async () => {
+  if (!pc) return;
+  try {
+    const next = await navigator.mediaDevices.getDisplayMedia({ video: VIDEO, audio: false });
+    const track = next.getVideoTracks()[0];
+    track.contentHint = 'detail';
+    const sender = pc.getSenders().find((s) => s.track && s.track.kind === 'video');
+    if (sender) await sender.replaceTrack(track);
+    const old = stream;
+    stream = next;
+    watchEnd(track);
+    if (old) old.getTracks().forEach((t) => t.stop());
+  } catch (e) {
+    console.log('recapture failed', e && e.message);
   }
 });
 

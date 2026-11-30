@@ -173,7 +173,11 @@ type InputMsg =
   | { t: "type"; text: string }
   | { t: "key"; k: string; mods?: string[] }
   | { t: "ping" }
-  | { t: "bye" };
+  | { t: "bye" }
+  | { t: "windows" }
+  | { t: "pick"; id: number | null };
+
+type MacWindow = { id: number; app: string; title: string; img: string };
 
 function Viewer({ iceServers: initialIce, screen, onClose }: { iceServers: RTCIceServer[]; screen: { w: number; h: number } | null; onClose: () => void }) {
   // Keep the first list: a new array would restart the connection.
@@ -195,6 +199,10 @@ function Viewer({ iceServers: initialIce, screen, onClose }: { iceServers: RTCIc
   const [text, setText] = useState("");
   const [toast, setToast] = useState("");
   const [aspect, setAspect] = useState(screen ? screen.w / screen.h : 16 / 10);
+  const [showWins, setShowWins] = useState(false);
+  const [wins, setWins] = useState<MacWindow[]>([]);
+  const [winsLoading, setWinsLoading] = useState(false);
+  const [view, setView] = useState<{ id: number | null; title: string }>({ id: null, title: "Whole screen" });
 
   const send = useCallback((m: InputMsg) => {
     const dc = dcRef.current;
@@ -216,6 +224,21 @@ function Viewer({ iceServers: initialIce, screen, onClose }: { iceServers: RTCIc
     dcRef.current = dc;
     const ping = setInterval(() => send({ t: "ping" }), 10_000);
     dc.onopen = () => { retries.current = 0; send({ t: "move", ...cursor.current }); };
+    // Replies from the Mac: the window list and which view is showing.
+    dc.onmessage = (m) => {
+      if (typeof m.data !== "string") return;
+      let r: { re?: string; id?: number | null; app?: string; title?: string; img?: string; current?: number | null; error?: string };
+      try { r = JSON.parse(m.data); } catch { return; }
+      if (r.re === "win" && typeof r.id === "number") {
+        const w: MacWindow = { id: r.id, app: String(r.app || ""), title: String(r.title || ""), img: typeof r.img === "string" && r.img.startsWith("data:image/jpeg;base64,") ? r.img : "" };
+        setWins((list) => [...list.filter((x) => x.id !== w.id), w]);
+      } else if (r.re === "wins-done") {
+        setWinsLoading(false);
+      } else if (r.re === "view") {
+        setView({ id: typeof r.id === "number" ? r.id : null, title: typeof r.title === "string" ? r.title : "Whole screen" });
+        if (r.error) flash(r.error);
+      }
+    };
     // A dropped connection reconnects on its own, up to 3 times in a row.
     let dropped = false;
     const drop = (why: string) => {
@@ -311,7 +334,7 @@ function Viewer({ iceServers: initialIce, screen, onClose }: { iceServers: RTCIc
     const r = v.getBoundingClientRect(), sr = st.getBoundingClientRect();
     const px = r.left + c.x * r.width, py = r.top + c.y * r.height, pad = 40;
     if (px < sr.left + pad) st.scrollLeft -= sr.left + pad - px;
-    if (px > sr.right - pad - 46) st.scrollLeft += px - (sr.right - pad - 46);
+    if (px > sr.right - pad) st.scrollLeft += px - (sr.right - pad);
     if (py < sr.top + pad) st.scrollTop -= sr.top + pad - py;
     if (py > sr.bottom - pad) st.scrollTop += py - (sr.bottom - pad);
   };
@@ -394,15 +417,34 @@ function Viewer({ iceServers: initialIce, screen, onClose }: { iceServers: RTCIc
   }
   const key = (k: string, mods?: string[]) => () => send({ t: "key", k, mods });
 
+  function openWins() {
+    if (showWins) { setShowWins(false); return; }
+    setWins([]);
+    setWinsLoading(true);
+    setShowWins(true);
+    send({ t: "windows" });
+  }
+  function pick(id: number | null, title: string) {
+    send({ t: "pick", id });
+    setView({ id, title });
+    setShowWins(false);
+    setZoom(1);
+    cursor.current = { x: 0.5, y: 0.5 };
+    setCursorPos({ x: 0.5, y: 0.5 });
+  }
+
   return (
     <div className="viewer">
       <div className="vbar">
         <span className="title">
           <span className={`dot ${phase === "live" ? "on" : "off"}`} aria-hidden="true" />
-          {phase === "live" ? "Mac mini" : phase === "connecting" ? "Connecting…" : "Disconnected"}
+          <span className="vtitle">{phase === "live" ? (view.id === null ? "Mac mini" : view.title) : phase === "connecting" ? "Connecting…" : "Disconnected"}</span>
         </span>
         <button className="ibtn mode" aria-label={mode === "trackpad" ? "Trackpad mode: drag to move the pointer. Switch to touch mode" : "Touch mode: tap where you want to click. Switch to trackpad mode"} onClick={() => setMode((m) => (m === "trackpad" ? "touch" : "trackpad"))}>
           {mode === "trackpad" ? "Trackpad" : "Touch"}
+        </button>
+        <button className={`ibtn ${showWins ? "on" : ""}`} aria-label="Windows: pick one window or the whole screen" aria-pressed={showWins} onClick={openWins} disabled={phase !== "live"}>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="4" width="8" height="7" rx="1.5" /><rect x="13" y="4" width="8" height="7" rx="1.5" /><rect x="3" y="13" width="8" height="7" rx="1.5" /><rect x="13" y="13" width="8" height="7" rx="1.5" /></svg>
         </button>
         <button className="ibtn" aria-label="Zoom out" onClick={() => setZoom((z) => Math.max(1, z - 0.5))} disabled={zoom <= 1}>−</button>
         <button className="ibtn" aria-label="Zoom in" onClick={() => setZoom((z) => Math.min(4, z + 0.5))}>+</button>
@@ -412,6 +454,7 @@ function Viewer({ iceServers: initialIce, screen, onClose }: { iceServers: RTCIc
         <button className="ibtn danger" onClick={onClose}>Done</button>
       </div>
 
+      <div className="stage-row">
       <div className="stage" ref={stageRef}>
         <div className="vwrap" style={{ width: videoW, height: videoH }}>
         <video
@@ -422,6 +465,7 @@ function Viewer({ iceServers: initialIce, screen, onClose }: { iceServers: RTCIc
           width={videoW}
           height={videoH}
           onLoadedMetadata={(e) => { const v = e.currentTarget; if (v.videoWidth && v.videoHeight) setAspect(v.videoWidth / v.videoHeight); }}
+          onResize={(e) => { const v = e.currentTarget; if (v.videoWidth && v.videoHeight) setAspect(v.videoWidth / v.videoHeight); }}
           onPointerDown={(e) => { rememberPos(e); onPointerDown(e); }}
           onPointerMove={onPointerMove}
           onPointerUp={(e) => endPress(e, false)}
@@ -433,6 +477,7 @@ function Viewer({ iceServers: initialIce, screen, onClose }: { iceServers: RTCIc
           <span className="cursor-ring" aria-hidden="true" style={{ left: cursorPos.x * videoW, top: cursorPos.y * videoH }} />
         )}
         </div>
+      </div>
         {phase !== "live" && (
           <div className="overlay-msg">
             <div>
@@ -443,7 +488,36 @@ function Viewer({ iceServers: initialIce, screen, onClose }: { iceServers: RTCIc
         )}
         {phase === "live" && (
           <div className="scroll-strip" onPointerDown={stripDown} onPointerMove={stripMove} onPointerUp={() => (strip.current = null)} onPointerCancel={() => (strip.current = null)} aria-label="Drag up or down to scroll the Mac">
-            <span>SCROLL</span>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M6 15l6-6 6 6" /></svg>
+            <span>Scroll</span>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
+          </div>
+        )}
+        {showWins && (
+          <div className="wins" role="dialog" aria-label="Choose what to show">
+            <div className="wins-head">
+              <strong>Show on your phone</strong>
+              <button className="ibtn" onClick={() => setShowWins(false)}>Close</button>
+            </div>
+            <div className="wins-grid">
+              <button className={`win ${view.id === null ? "current" : ""}`} onClick={() => pick(null, "Whole screen")}>
+                <span className="win-thumb whole">
+                  <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="13" rx="2" /><path d="M8 21h8M12 17v4" /></svg>
+                </span>
+                <span className="win-app">Whole screen</span>
+                <span className="win-title">Everything on the Mac</span>
+              </button>
+              {wins.map((w) => (
+                <button key={w.id} className={`win ${view.id === w.id ? "current" : ""}`} onClick={() => pick(w.id, w.title || w.app)}>
+                  {/* eslint-disable-next-line @next/next/no-img-element -- live thumbnail sent by the Mac */}
+                  <span className="win-thumb">{w.img ? <img src={w.img} alt="" /> : null}</span>
+                  <span className="win-app">{w.app}</span>
+                  <span className="win-title">{w.title && w.title !== w.app ? w.title : ""}</span>
+                </button>
+              ))}
+            </div>
+            {winsLoading && <p className="wins-note">Getting your open windows…</p>}
+            {!winsLoading && wins.length === 0 && <p className="wins-note">No other windows are open on the Mac.</p>}
           </div>
         )}
         {toast && <div className="toast">{toast}</div>}

@@ -32,6 +32,7 @@ let rtcWin = null;
 let tray = null;
 let quitting = false;
 let bridge = null;
+let target = null; // null = whole screen, else { id, pid, app, title, x, y, w, h } of one window
 const state = { online: false, error: '', session: null, pairing: null, permissions: {} };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -104,9 +105,21 @@ function startShare(request, iceServers) {
 }
 
 // ---------------------------------------------------------------- input
+const waiting = new Map(); // window-list requests waiting for the bridge
+let reqN = 0;
 function startBridge() {
-  bridge = spawn('/usr/bin/osascript', ['-l', 'JavaScript', path.join(__dirname, 'input.js')], { stdio: ['pipe', 'ignore', 'pipe'] });
+  bridge = spawn('/usr/bin/osascript', ['-l', 'JavaScript', path.join(__dirname, 'input.js')], { stdio: ['pipe', 'pipe', 'pipe'] });
   bridge.stderr.on('data', (d) => console.log('[input]', String(d).trim()));
+  let out = '';
+  bridge.stdout.on('data', (d) => {
+    out += String(d);
+    let i;
+    while ((i = out.indexOf('\n')) >= 0) {
+      const line = out.slice(0, i);
+      out = out.slice(i + 1);
+      try { const r = JSON.parse(line); const w = waiting.get(r.n); if (w) { waiting.delete(r.n); w(r.list || []); } } catch (e) { /* ignore */ }
+    }
+  });
   bridge.on('exit', () => { bridge = null; if (!quitting) setTimeout(startBridge, 1000); });
 }
 
@@ -114,11 +127,65 @@ const KEYS = new Set(['return', 'tab', 'space', 'delete', 'escape', 'left', 'rig
 const MODS = new Set(['cmd', 'shift', 'alt', 'ctrl']);
 const clamp01 = (v) => Math.min(1, Math.max(0, Number(v) || 0));
 
+function bridgeWindows() {
+  return new Promise((resolve) => {
+    if (!bridge || !bridge.stdin.writable) return resolve([]);
+    const n = ++reqN;
+    const t = setTimeout(() => { waiting.delete(n); resolve([]); }, 4000);
+    waiting.set(n, (list) => { clearTimeout(t); resolve(list); });
+    bridge.stdin.write(JSON.stringify({ op: 'windows', n }) + '\n');
+  });
+}
+
+function toPhone(obj) { rtcWin.webContents.send('to-phone', JSON.stringify(obj)); }
+
+// Send the phone a picture of each open window, one message each (keeps
+// every message small enough for the phone's data channel).
+async function listWindows() {
+  const [cg, sources] = await Promise.all([
+    bridgeWindows(),
+    desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: 320, height: 210 } }).catch(() => []),
+  ]);
+  const byId = new Map(cg.map((w) => [w.id, w]));
+  const me = process.pid;
+  let count = 0;
+  for (const src of sources) {
+    const id = Number(String(src.id).split(':')[1]);
+    const w = byId.get(id);
+    if (!w || w.app === 'JM Remote' || w.app === 'Electron' || w.pid === me) continue;
+    const img = src.thumbnail && !src.thumbnail.isEmpty() ? 'data:image/jpeg;base64,' + src.thumbnail.toJPEG(55).toString('base64') : '';
+    toPhone({ re: 'win', id, app: w.app, title: src.name || w.title || w.app, img: img.length < 45000 ? img : '' });
+    if (++count >= 24) break;
+  }
+  toPhone({ re: 'wins-done', current: target ? target.id : null });
+}
+
+async function pickWindow(id) {
+  if (id === null) {
+    target = null;
+  } else {
+    const w = (await bridgeWindows()).find((x) => x.id === id);
+    if (!w) { toPhone({ re: 'view', id: null, error: 'That window is gone.' }); return; }
+    target = w;
+    if (bridge && bridge.stdin.writable) bridge.stdin.write(JSON.stringify({ op: 'raise', pid: w.pid, title: w.title }) + '\n');
+    await sleep(250);
+  }
+  rtcWin.webContents.send('recapture');
+  toPhone({ re: 'view', id: target ? target.id : null, title: target ? (target.title || target.app) : 'Whole screen' });
+}
+
+// Keep the window's position current while viewing one window (it may move).
+setInterval(async () => {
+  if (!target || !state.session) return;
+  const w = (await bridgeWindows()).find((x) => x.id === target.id);
+  if (w) target = w;
+}, 3000);
+
 function onInput(raw) {
   if (!state.session || state.session.state !== 'live') return;
   let m;
   try { m = JSON.parse(raw); } catch (e) { return; }
-  const b = screen.getPrimaryDisplay().bounds;
+  const b = target ? { x: target.x, y: target.y, width: target.w, height: target.h } : screen.getPrimaryDisplay().bounds;
   const x = () => b.x + clamp01(m.x) * b.width;
   const y = () => b.y + clamp01(m.y) * b.height;
   let cmd = null;
@@ -131,6 +198,8 @@ function onInput(raw) {
       if (KEYS.has(m.k)) cmd = { op: 'key', k: m.k, mods: Array.isArray(m.mods) ? m.mods.filter((x) => MODS.has(x)) : [] };
       break;
     case 'bye': rtcWin.webContents.send('hangup'); return;
+    case 'windows': listWindows().catch(() => toPhone({ re: 'wins-done', current: null })); return;
+    case 'pick': pickWindow(m.id === null || m.id === undefined ? null : Number(m.id)).catch(() => {}); return;
     default: return; // pings and anything unknown
   }
   if (cmd && bridge && bridge.stdin.writable) bridge.stdin.write(JSON.stringify(cmd) + '\n');
@@ -180,9 +249,11 @@ ipcMain.on('answer', (_e, d) => {
   call('/api/remote/helper/answer', { method: 'POST', body: JSON.stringify(body) }).catch((e) => console.log('answer failed', e.message));
 });
 ipcMain.on('input', (_e, raw) => onInput(raw));
+ipcMain.on('capture-ended', () => { if (target) pickWindow(null).catch(() => {}); }); // the window closed
 ipcMain.on('rtc-state', (_e, s) => {
   const before = state.session;
   if (s.state === 'idle') {
+    target = null;
     pushState({ session: null });
     if (before && before.state === 'live') new Notification({ title: 'JM Remote', body: 'Your phone disconnected.' }).show();
   } else {
@@ -225,9 +296,15 @@ app.whenReady().then(() => {
   powerSaveBlocker.start('prevent-app-suspension'); // stay reachable
   if (app.dock) app.dock.hide();
 
-  // Screen sharing: always the main display, no picker.
+  // Screen sharing: the main display, or the one window the phone picked. No picker.
   session.defaultSession.setDisplayMediaRequestHandler(async (_req, callback) => {
     try {
+      if (target) {
+        const wins = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: 1, height: 1 } });
+        const hit = wins.find((s) => Number(String(s.id).split(':')[1]) === target.id);
+        if (hit) return callback({ video: hit });
+        target = null;
+      }
       const sources = await desktopCapturer.getSources({ types: ['screen'] });
       const primary = String(screen.getPrimaryDisplay().id);
       callback({ video: sources.find((s) => s.display_id === primary) || sources[0] });

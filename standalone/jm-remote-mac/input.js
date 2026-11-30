@@ -15,6 +15,38 @@ var systemEvents = null;
 
 function post(ev) { $.CGEventPost(0, ev); }
 
+// Replies (window lists) go back to the app as one JSON line on stdout.
+function reply(obj) {
+  var line = $.NSString.alloc.initWithUTF8String(JSON.stringify(obj) + '\n');
+  $.NSFileHandle.fileHandleWithStandardOutput.writeData(line.dataUsingEncoding($.NSUTF8StringEncoding));
+}
+
+// On-screen app windows with their position, front-most first.
+function windows() {
+  var info = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1 | 16, 0))) || [];
+  var out = [];
+  info.forEach(function (w) {
+    var b = w.kCGWindowBounds || {};
+    if (w.kCGWindowLayer !== 0 || !b.Width || b.Width < 120 || b.Height < 80) return;
+    out.push({ id: w.kCGWindowNumber, pid: w.kCGWindowOwnerPID, app: w.kCGWindowOwnerName || '', title: w.kCGWindowName || '', x: b.X, y: b.Y, w: b.Width, h: b.Height });
+  });
+  return out;
+}
+
+// Bring one window to the front: activate its app, then raise the window.
+function raise(c) {
+  var app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(c.pid);
+  if (app && !app.isNil()) app.activateWithOptions(2);
+  if (!c.title) return;
+  try {
+    if (!systemEvents) systemEvents = Application('System Events');
+    var procs = systemEvents.processes.whose({ unixId: c.pid });
+    if (!procs.length) return;
+    var wins = procs[0].windows.whose({ name: c.title });
+    if (wins.length) wins[0].actions.byName('AXRaise').perform();
+  } catch (e) { /* the app is still in front, which is good enough */ }
+}
+
 function mouse(type, x, y, button, clicks) {
   var ev = $.CGEventCreateMouseEvent(null, type, { x: x, y: y }, button);
   if (clicks) $.CGEventSetIntegerValueField(ev, 1, clicks); // kCGMouseEventClickState
@@ -22,7 +54,11 @@ function mouse(type, x, y, button, clicks) {
 }
 
 function handle(c) {
-  if (c.op === 'move') {
+  if (c.op === 'windows') {
+    reply({ re: 'windows', n: c.n, list: windows() });
+  } else if (c.op === 'raise') {
+    raise(c);
+  } else if (c.op === 'move') {
     mouse(5, c.x, c.y, 0);
   } else if (c.op === 'click') {
     var right = c.b === 'right';

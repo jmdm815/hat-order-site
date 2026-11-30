@@ -41,8 +41,7 @@
 .jmr .stage { position: relative; flex: 1; overflow: auto; -webkit-overflow-scrolling: touch; touch-action: pan-x pan-y; display: flex; align-items: flex-start; justify-content: center; }
 .jmr .vwrap { position: relative; margin: auto; flex: none; }
 .jmr .stage video { display: block; flex: none; max-width: none; background: #111; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
-.jmr .scroll-strip { position: absolute; right: 0; top: 0; bottom: 0; width: 46px; touch-action: none; background: linear-gradient(to left, rgba(15, 23, 48, 0.55), rgba(15, 23, 48, 0)); display: flex; align-items: center; justify-content: center; }
-.jmr .scroll-strip span { writing-mode: vertical-rl; font-size: 11px; font-weight: 700; color: rgba(255, 255, 255, 0.7); letter-spacing: 0.1em; }
+.jmr .stage-row { position: relative; flex: 1; min-height: 0; display: flex; }
 .jmr .overlay-msg { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 24px; color: var(--muted); }
 .jmr .kbd { background: var(--bg); border-top: 1px solid var(--line); padding: 10px 10px max(10px, env(safe-area-inset-bottom)); display: grid; gap: 8px; }
 .jmr .kbd-row { display: flex; gap: 6px; overflow-x: auto; }
@@ -52,3 +51,18 @@
 
 .jmr .cursor-ring { position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 2px rgba(15, 23, 48, 0.7); pointer-events: none; }
 .jmr .ibtn.mode { font-size: 13px; font-weight: 700; padding: 0 10px; }
+
+.jmr .vtitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 34vw; }
+.jmr .scroll-strip { flex: none; width: 52px; touch-action: none; background: #26345f; border-left: 2px solid #3d5191; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: #fff; user-select: none; -webkit-user-select: none; }
+.jmr .scroll-strip:active { background: #34468a; }
+.jmr .scroll-strip span { writing-mode: vertical-rl; font-size: 13px; font-weight: 700; }
+.jmr .wins { position: absolute; inset: 0; z-index: 5; background: var(--bg); overflow-y: auto; padding: 14px 14px max(14px, env(safe-area-inset-bottom)); }
+.jmr .wins-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; font-size: 17px; }
+.jmr .wins-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+.jmr .win { display: flex; flex-direction: column; gap: 4px; text-align: left; background: var(--panel); border: 2px solid var(--line); border-radius: 12px; padding: 8px; color: var(--ink); font: inherit; cursor: pointer; min-width: 0; }
+.jmr .win.current { border-color: #6d8cff; }
+.jmr .win-thumb { display: grid; place-items: center; aspect-ratio: 16 / 10; border-radius: 8px; background: #0a1124; overflow: hidden; color: var(--muted); }
+.jmr .win-thumb img { width: 100%; height: 100%; object-fit: contain; }
+.jmr .win-app { font-weight: 700; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jmr .win-title { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-height: 1em; }
+.jmr .wins-note { color: var(--muted); font-size: 14px; margin-top: 14px; }

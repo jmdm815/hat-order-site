@@ -8,6 +8,9 @@ contextBridge.exposeInMainWorld('jm', {
   answer: (d) => ipcRenderer.send('answer', d),
   input: (raw) => ipcRenderer.send('input', raw),
   rtcState: (s) => ipcRenderer.send('rtc-state', s),
+  onToPhone: (fn) => ipcRenderer.on('to-phone', (_e, msg) => fn(msg)),
+  onRecapture: (fn) => ipcRenderer.on('recapture', () => fn()),
+  captureEnded: () => ipcRenderer.send('capture-ended'),
   // status window
   onState: (fn) => ipcRenderer.on('state', (_e, s) => fn(s)),
   getState: () => ipcRenderer.invoke('get-state'),
