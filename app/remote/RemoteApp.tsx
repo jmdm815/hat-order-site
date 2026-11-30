@@ -195,6 +195,7 @@ function Viewer({ iceServers: initialIce, screen, onClose }: { iceServers: RTCIc
   const [message, setMessage] = useState("Asking your Mac to share its screen…");
   const [zoom, setZoom] = useState(1);
   const [stageW, setStageW] = useState(390);
+  const [stageH, setStageH] = useState(600);
   const [kbd, setKbd] = useState(false);
   const [text, setText] = useState("");
   const [toast, setToast] = useState("");
@@ -308,13 +309,16 @@ function Viewer({ iceServers: initialIce, screen, onClose }: { iceServers: RTCIc
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => setStageW(el.clientWidth));
+    const ro = new ResizeObserver(() => { setStageW(el.clientWidth); setStageH(el.clientHeight); });
     ro.observe(el);
     setStageW(el.clientWidth);
+    setStageH(el.clientHeight);
     return () => ro.disconnect();
   }, []);
 
-  const videoW = Math.round(stageW * zoom);
+  // Fit the whole picture on screen (width or height, whichever runs out first), then zoom.
+  const fitW = Math.max(100, Math.min(stageW, stageH > 0 ? stageH * aspect : stageW));
+  const videoW = Math.round(fitW * zoom);
   const videoH = Math.round(videoW / aspect);
 
   // ---- taps → clicks
