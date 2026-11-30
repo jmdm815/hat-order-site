@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
+import { put } from "@vercel/blob";
+import { v4 as uuid } from "uuid";
 import { isAdminAuthed } from "@/lib/admin-auth";
 import { loadLineMockups } from "@/lib/mockup-links";
 import { renderQuotePdf, QuotePdfMode } from "@/lib/quote-pdf";
-import { getQuote } from "@/lib/quotes-store";
+import { addOrderSentDoc, getQuote } from "@/lib/quotes-store";
 import { unconfirmedSanmarCosts, unconfirmedCostMessage } from "@/lib/price-check";
 import { sendQuoteDocumentEmail, isReceiptEmailConfigured } from "@/lib/email";
 
@@ -52,11 +54,13 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     return NextResponse.json({ error: `"${invalid}" doesn't look like a valid email address.` }, { status: 400 });
   }
 
-  const mode: QuotePdfMode = record.status === "invoice" ? "invoice" : "customer";
-  const label =
-    record.status === "invoice"
-      ? `Invoice ${record.invoiceNumber ?? ""}`.trim()
-      : `Quote ${record.quoteNumber ?? ""}`.trim();
+  // Orders print either view: body.doc picks the quote or the invoice
+  // (default: the quote while it's still at the Quote stage).
+  const asInvoice = record.order
+    ? body?.doc === "invoice" || (body?.doc !== "quote" && record.order.stage !== "quote")
+    : record.status === "invoice";
+  const mode: QuotePdfMode = asInvoice ? "invoice" : "customer";
+  const label = asInvoice ? `Invoice ${record.invoiceNumber ?? ""}`.trim() : `Quote ${record.quoteNumber ?? ""}`.trim();
 
   try {
     const pdfBuffer = await renderQuotePdf(record.computed, mode, {
@@ -70,19 +74,19 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     });
 
     const fileNameSafe = (record.computed.customerName || "quote").replace(/[^a-z0-9]+/gi, "-").toLowerCase();
-    const filePrefix = record.status === "invoice" ? (record.invoiceNumber ?? "invoice") : "quote";
+    const filePrefix = asInvoice ? (record.invoiceNumber ?? "invoice") : record.order ? (record.quoteNumber ?? "quote") : "quote";
 
     await sendQuoteDocumentEmail({
       to: emails,
-      kind: record.status === "invoice" ? "invoice" : "quote",
-      label: label || (record.status === "invoice" ? "your invoice" : "your quote"),
+      kind: asInvoice ? "invoice" : "quote",
+      label: label || (asInvoice ? "your invoice" : "your quote"),
       customerName: record.computed.customerName,
       customerCompany: record.computed.customerCompany,
       grandTotal: record.computed.grandTotal,
       // Quotes only get the pay link when "Show payment link" is on;
       // invoices get it while unpaid unless it's hidden.
       payPageUrl:
-        record.status === "invoice"
+        asInvoice
           ? record.invoiceStatus === "paid" || record.computed.hidePaymentLink
             ? undefined
             : `${req.nextUrl.origin}/pay/${record.id}`
@@ -94,6 +98,31 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         content: pdfBuffer,
       },
     });
+
+    // Orders keep a copy of exactly what was emailed.
+    if (record.order) {
+      const entryId = uuid();
+      let blobUrl: string | undefined;
+      if (process.env.BLOB_READ_WRITE_TOKEN) {
+        try {
+          const saved = await put(`orders/sent/${record.id}/${entryId}.pdf`, pdfBuffer, {
+            access: "private",
+            addRandomSuffix: false,
+            contentType: "application/pdf",
+          });
+          blobUrl = saved.url;
+        } catch (err) {
+          console.error("send: couldn't keep a copy of the sent PDF", err);
+        }
+      }
+      await addOrderSentDoc(record.id, {
+        id: entryId,
+        doc: asInvoice ? "invoice" : "quote",
+        to: emails,
+        sentAt: new Date().toISOString(),
+        ...(blobUrl ? { blobUrl } : {}),
+      });
+    }
 
     return NextResponse.json({ ok: true, sentTo: emails });
   } catch (err) {

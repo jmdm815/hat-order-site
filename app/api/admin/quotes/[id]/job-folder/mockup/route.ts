@@ -29,7 +29,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   if (!(await isAdminAuthed())) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  if (!process.env.BLOB_READ_WRITE_TOKEN) {
+  // Local testing only (no Blob store, not on Vercel): keep the image inline.
+  const inlineImages = !process.env.BLOB_READ_WRITE_TOKEN && !process.env.VERCEL;
+  if (!process.env.BLOB_READ_WRITE_TOKEN && !inlineImages) {
     return NextResponse.json(
       {
         error:
@@ -100,12 +102,14 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       .toBuffer();
 
     const pathname = `job-folder-mockups/${id}/${Date.now()}.jpg`;
-    const blob = await put(pathname, processed, {
-      access: "private",
-      addRandomSuffix: false,
-      allowOverwrite: true,
-      contentType: "image/jpeg",
-    });
+    const blob = inlineImages
+      ? { url: `data:image/jpeg;base64,${processed.toString("base64")}` }
+      : await put(pathname, processed, {
+          access: "private",
+          addRandomSuffix: false,
+          allowOverwrite: true,
+          contentType: "image/jpeg",
+        });
 
     const mockupId = uuid();
     const { record: updated, persisted } = await addJobFolderMockup(id, {
@@ -121,7 +125,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     return NextResponse.json({
       ok: true,
       record: updated,
-      mockupImageUrl: itemPhotoUrl(blob.url),
+      mockupImageUrl: inlineImages ? blob.url : itemPhotoUrl(blob.url),
       persisted,
     });
   } catch (err) {

@@ -56,6 +56,8 @@ export function buildSalesTaxReport(
   const skipped: SalesTaxReport["skipped"] = [];
   for (const r of records) {
     if (r.status !== "invoice" || r.deletedAt) continue;
+    // An order still at the Quote stage isn't a sale yet (unless it took a payment).
+    if (r.order && (r.order.stage === "quote" || r.order.stage === "order") && basis === "invoice") continue;
     const number = r.invoiceNumber ?? r.quoteNumber ?? r.id.slice(0, 8);
 
     // Which part of this invoice falls in the range: all of it (invoice

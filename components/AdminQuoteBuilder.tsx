@@ -490,8 +490,9 @@ type Props = {
   // Brand-new record only (ignored once initialRecord is set): whether the
   // first save creates a plain quote (the default) or an invoice directly —
   // see AdminQuotesTab's "+ New invoice" button and
-  // app/admin/quotes/new/page.tsx's ?kind=invoice.
-  createAs?: "quote" | "invoice";
+  // app/admin/quotes/new/page.tsx's ?kind=invoice. "order" starts an order
+  // (the Orders section, app/admin/orders/new).
+  createAs?: "quote" | "invoice" | "order";
   // Pre-pick this saved customer on a brand-new quote (from the customer
   // page's "+ New quote" / "+ New invoice" buttons).
   initialCustomerId?: string;
@@ -845,7 +846,7 @@ export default function AdminQuoteBuilder({
   // record's own status wins once one exists (quote -> invoice conversion
   // can't happen mid-edit here); a brand-new, not-yet-saved record goes by
   // which "+ New quote"/"+ New invoice" button started it (createAs).
-  const isInvoice = activeRecord ? activeRecord.status === "invoice" : createAs === "invoice";
+  const isInvoice = activeRecord ? activeRecord.status === "invoice" : createAs !== "quote";
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   // Set when a save was refused because someone else saved this quote after
@@ -2446,7 +2447,9 @@ export default function AdminQuoteBuilder({
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <div className="text-admin-ink/88">
             Editing{" "}
-            {activeRecord.status === "invoice"
+            {activeRecord.order
+              ? `order #${activeRecord.order.number}`
+              : activeRecord.status === "invoice"
               ? `invoice ${activeRecord.invoiceNumber}`
               : activeRecord.potential
                 ? "potential quote"
@@ -2475,7 +2478,7 @@ export default function AdminQuoteBuilder({
                 Make it a quote
               </button>
             )}
-            {activeRecord.status === "invoice" && activeRecord.invoiceStatus && (
+            {activeRecord.status === "invoice" && activeRecord.invoiceStatus && !activeRecord.order && (
               <span
                 className={`ml-2 px-2 py-0.5 rounded-full text-xs font-medium ${
                   activeRecord.invoiceStatus === "paid"
@@ -2507,12 +2510,14 @@ export default function AdminQuoteBuilder({
               </button>
             )}
           </div>
-          <button
-            onClick={startNewQuote}
-            className="text-xs text-admin-ink/80 px-3 py-1 rounded-xl border border-admin-ink/20 hover:bg-admin-card shrink-0"
-          >
-            Start a new quote
-          </button>
+          {!activeRecord.order && (
+            <button
+              onClick={startNewQuote}
+              className="text-xs text-admin-ink/80 px-3 py-1 rounded-xl border border-admin-ink/20 hover:bg-admin-card shrink-0"
+            >
+              Start a new quote
+            </button>
+          )}
         </div>
 
         {/* Primary actions, moved up here next to the record status instead
@@ -5316,7 +5321,11 @@ export default function AdminQuoteBuilder({
       )}
     </div>
     {sendModalOpen && activeRecord && (
-      <AdminSendDocumentModal record={activeRecord} onClose={() => setSendModalOpen(false)} />
+      <AdminSendDocumentModal
+        record={activeRecord}
+        onClose={() => setSendModalOpen(false)}
+        onSent={() => window.dispatchEvent(new Event("jm-order-changed"))}
+      />
     )}
     </>
   );

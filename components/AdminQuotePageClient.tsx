@@ -6,6 +6,7 @@ import Link from "next/link";
 import AdminShell from "@/components/AdminShell";
 import AdminQuoteBuilder, { PendingLine } from "@/components/AdminQuoteBuilder";
 import AdminInvoicePaymentModal from "@/components/AdminInvoicePaymentModal";
+import AdminOrderPanel from "@/components/AdminOrderPanel";
 import { QuoteRecord } from "@/lib/quotes-store";
 
 // sessionStorage key the Quick Quote tab writes to right before navigating
@@ -35,7 +36,7 @@ type Props = {
   // Brand-new record only (ignored once a record loads): whether the first
   // save creates a plain quote (the default) or an invoice directly — set
   // from ?kind=invoice by the "+ New invoice" button on the Invoices tab.
-  createAs?: "quote" | "invoice";
+  createAs?: "quote" | "invoice" | "order";
   initialCustomerId?: string;
   initialContactId?: string;
 };
@@ -90,24 +91,30 @@ export default function AdminQuotePageClient({ quoteId, createAs = "quote", init
     };
   }, [quoteId]);
 
+  const isOrder = record ? !!record.order : createAs === "order";
+  const isInvoiceView = !isOrder && (record ? record.status === "invoice" : createAs === "invoice");
   const title = !quoteId
-    ? createAs === "invoice"
+    ? createAs === "order"
+      ? "New order"
+      : createAs === "invoice"
       ? "New invoice"
       : "New quote"
     : record
-      ? record.status === "invoice"
+      ? record.order
+        ? `Order #${record.order.number}`
+        : record.status === "invoice"
         ? `Editing invoice ${record.invoiceNumber}`
         : "Editing quote"
       : "Quote";
 
   return (
     <>
-      <AdminShell active={(record ? record.status === "invoice" : createAs === "invoice") ? "invoices" : "quotes"}>
+      <AdminShell active={isOrder ? "orders" : isInvoiceView ? "invoices" : "quotes"}>
         <Link
-          href={(record ? record.status === "invoice" : createAs === "invoice") ? "/admin?tab=invoices" : "/admin?tab=quotes"}
+          href={isOrder ? "/admin/orders" : isInvoiceView ? "/admin?tab=invoices" : "/admin?tab=quotes"}
           className="inline-block mb-3 text-sm text-admin-ink/60 hover:text-admin-ink"
         >
-          {(record ? record.status === "invoice" : createAs === "invoice") ? "← All invoices" : "← All quotes"}
+          {isOrder ? "← All orders" : isInvoiceView ? "← All invoices" : "← All quotes"}
         </Link>
         <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
           <div>
@@ -137,6 +144,8 @@ export default function AdminQuotePageClient({ quoteId, createAs = "quote", init
           )}
         </div>
 
+        {record?.order && <AdminOrderPanel key={record.id} initial={record} />}
+
         {loading && <p className="text-admin-ink/72 text-sm">Loading…</p>}
 
         {notFound && (
@@ -164,7 +173,7 @@ export default function AdminQuotePageClient({ quoteId, createAs = "quote", init
                 // Brand-new quote just got its first save — move the URL to
                 // its real id so refreshing/sharing/bookmarking this page
                 // keeps editing the same record instead of starting over.
-                router.replace(`/admin/quotes/${saved.id}`);
+                router.replace(saved.order ? `/admin/orders/${saved.id}` : `/admin/quotes/${saved.id}`);
               }
             }}
           />
@@ -174,7 +183,10 @@ export default function AdminQuotePageClient({ quoteId, createAs = "quote", init
         <AdminInvoicePaymentModal
           record={record}
           onClose={() => setPaymentOpen(false)}
-          onUpdated={(updated) => setRecord(updated)}
+          onUpdated={(updated) => {
+            setRecord(updated);
+            window.dispatchEvent(new Event("jm-order-changed"));
+          }}
         />
       )}
     </>

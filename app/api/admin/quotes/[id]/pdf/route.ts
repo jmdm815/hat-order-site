@@ -64,7 +64,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
       .replace(/[^a-z0-9]+/gi, "-")
       .toLowerCase();
     const filePrefix =
-      mode === "work-order" ? "work-order" : mode === "invoice" ? record.invoiceNumber ?? "invoice" : "quote";
+      mode === "work-order" ? "work-order" : mode === "invoice" ? record.invoiceNumber ?? "invoice" : record.order ? record.quoteNumber ?? "quote" : "quote";
     const suffix = mode === "internal" ? "-internal" : "";
 
     return new NextResponse(new Uint8Array(pdfBuffer), {

@@ -6,6 +6,7 @@ import { QuoteRecord } from "@/lib/quotes-store";
 type Props = {
   record: QuoteRecord;
   onClose: () => void;
+  onSent?: () => void;
 };
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -19,9 +20,12 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // the only channel wired up right now — the "Email / SMS" toggle below is
 // there so adding SMS later is just enabling the second option, not
 // redesigning this modal.
-export default function AdminSendDocumentModal({ record, onClose }: Props) {
-  const docLabel =
-    record.status === "invoice" ? `Invoice ${record.invoiceNumber ?? ""}`.trim() : `Quote ${record.quoteNumber ?? ""}`.trim();
+export default function AdminSendDocumentModal({ record, onClose, onSent }: Props) {
+  // Orders can email either printout; pick the invoice once it's past a quote.
+  const [doc, setDoc] = useState<"quote" | "invoice">(
+    record.order ? (record.order.stage === "quote" ? "quote" : "invoice") : record.status === "invoice" ? "invoice" : "quote"
+  );
+  const docLabel = doc === "invoice" ? `Invoice ${record.invoiceNumber ?? ""}`.trim() : `Quote ${record.quoteNumber ?? ""}`.trim();
 
   const [emails, setEmails] = useState<string[]>(
     record.computed.customerEmail ? [record.computed.customerEmail.trim().toLowerCase()] : []
@@ -65,11 +69,12 @@ export default function AdminSendDocumentModal({ record, onClose }: Props) {
       const res = await fetch(`/api/admin/quotes/${record.id}/send`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ emails }),
+        body: JSON.stringify(record.order ? { emails, doc } : { emails }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? "Failed to send");
       setSentTo(data.sentTo ?? emails);
+      onSent?.();
     } catch (e) {
       setSendError(e instanceof Error ? e.message : "Something went wrong");
     } finally {
@@ -92,6 +97,31 @@ export default function AdminSendDocumentModal({ record, onClose }: Props) {
             ✕
           </button>
         </div>
+
+        {record.order && (
+          <div className="mt-4" role="radiogroup" aria-label="Which document">
+            <p className="text-xs font-medium text-admin-ink/80 mb-1.5">Which document</p>
+            <div className="flex gap-2">
+              {(["quote", "invoice"] as const).map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  role="radio"
+                  aria-checked={doc === d}
+                  onClick={() => {
+                    setDoc(d);
+                    setSentTo(null);
+                  }}
+                  className={`flex-1 text-sm font-semibold px-3 py-2.5 rounded-xl border ${
+                    doc === d ? "bg-admin-accent text-admin-accent-ink border-admin-accent" : "border-admin-ink/20 text-admin-ink hover:bg-admin-ink/5"
+                  }`}
+                >
+                  {d === "invoice" ? `Invoice ${record.invoiceNumber}` : `Quote ${record.quoteNumber}`}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         <div className="mt-4 flex gap-2">
           <button

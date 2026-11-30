@@ -15,6 +15,7 @@ const GROUPS: { title: string; items: Item[] }[] = [
   {
     title: "Sales",
     items: [
+      { id: "orders", label: "Orders", href: "/admin/orders", icon: "clipboard" },
       { id: "quotes", label: "Quotes", href: "/admin?tab=quotes", icon: "file" },
       { id: "potential-quotes", label: "Potential Quotes", href: "/admin?tab=potential-quotes", icon: "file" },
       { id: "invoices", label: "Invoices", href: "/admin?tab=invoices", icon: "receipt" },
@@ -61,6 +62,7 @@ const GROUPS: { title: string; items: Item[] }[] = [
 ];
 
 const ICONS = {
+  clipboard: "M9 3h6a1 1 0 0 1 1 1v2H8V4a1 1 0 0 1 1-1zM8 5H6a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-2M9 12h6M9 16h4",
   file: "M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6M8 13h8M8 17h5",
   receipt: "M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6",
   users: "M16 19v-1a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v1M9 10a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM22 19v-1a4 4 0 0 0-3-3.9M16 3.1a3.5 3.5 0 0 1 0 6.8",
@@ -137,8 +139,8 @@ function Nav({ active, labels, onNavigate }: { active?: string; labels: Record<s
 // - unfolded inner screen (600 to 1023 pt): a slim icon rail on the left
 //   plus the same "More" sheet;
 // - 1024 pt and up (computers): the full sidebar.
-const TABS: string[] = ["quotes", "invoices", "jobs", "customers"];
-const RAIL: string[] = ["quotes", "potential-quotes", "invoices", "customers", "jobs", "tasks", "reports", "dtf-orders"];
+const TABS: string[] = ["orders", "quotes", "invoices", "customers"];
+const RAIL: string[] = ["orders", "quotes", "potential-quotes", "invoices", "customers", "jobs", "tasks", "reports", "dtf-orders"];
 const SHORT: Record<string, string> = { "potential-quotes": "Potential", "dtf-orders": "DTF", "quick-quote": "Quick", "sanmar-order": "SanMar" };
 const ALL_ITEMS: Item[] = GROUPS.flatMap((g) => g.items);
 const itemById = (id: string) => ALL_ITEMS.find((i) => i.id === id)!;

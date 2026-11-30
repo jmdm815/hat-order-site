@@ -111,7 +111,7 @@ export default function AdminSanmarOrder() {
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     loadOrder().catch((e) => setError(e.message));
-    fetch("/api/admin/quotes", { cache: "no-store" })
+    fetch("/api/admin/quotes?orders=1", { cache: "no-store" })
       .then((r) => r.json())
       .then((d) => {
         const rows: QuoteRow[] = [];

@@ -154,6 +154,62 @@ export type QuoteRecord = {
   // print files with no mock-up yet, or vice versa — and persist across
   // edits until the admin changes them again.
   jobFolder?: JobFolderData;
+  // Present only on ORDER records (the Orders section). An order is the one
+  // editable record; its quote (QT-<n>) and invoice (INV-<n>) are just two
+  // printouts of it, sharing order.number. Order records are stored as
+  // status "invoice" so payments, pay links and the invoice PDF work as-is,
+  // and they're left out of the classic Quotes/Invoices lists.
+  order?: OrderInfo;
+  // Mock-up approval requests sent to the customer (see /approve/[token]).
+  approvals?: MockupApproval[];
+};
+
+export type OrderStage = "quote" | "order" | "invoiced" | "paid" | "done";
+export const ORDER_STAGES: OrderStage[] = ["quote", "order", "invoiced", "paid", "done"];
+
+export type OrderSentDoc = {
+  id: string;
+  doc: "quote" | "invoice";
+  to: string[];
+  sentAt: string;
+  // Private Blob copy of the exact PDF that was emailed. Never changes.
+  blobUrl?: string;
+};
+
+export type OrderInfo = {
+  number: string; // "1074" — QT-1074 / INV-1074
+  stage: OrderStage;
+  stageAt?: Partial<Record<OrderStage, string>>;
+  sent?: OrderSentDoc[];
+};
+
+export type ApprovalCheckId = "spelling" | "colors" | "artwork" | "placement" | "final";
+export const APPROVAL_CHECKS: { id: ApprovalCheckId; text: string }[] = [
+  { id: "spelling", text: "I checked the spelling of every word, name, phone number and email in the design." },
+  { id: "colors", text: "I checked the colors. I understand thread and ink colors can look slightly different from my screen." },
+  { id: "artwork", text: "I checked that this is the correct, most recent version of my logo and artwork." },
+  { id: "placement", text: "I checked where the design goes on each item and how big it is." },
+  { id: "final", text: "I understand my order will be produced exactly as shown, and mistakes I approve here can't be fixed for free after production." },
+];
+
+export type MockupApproval = {
+  id: string;
+  tokenHash: string; // sha256 of the link token, used to look the link up
+  token: string; // kept (admin-only record) so the link can be copied again
+  createdAt: string;
+  message?: string;
+  // The exact images the customer is approving, frozen at send time.
+  mockups: { id: string; blobUrl: string; label?: string }[];
+  status: "pending" | "approved" | "changes" | "cancelled";
+  response?: {
+    at: string;
+    name: string;
+    initials?: string;
+    checks?: ApprovalCheckId[];
+    note?: string;
+    ip?: string;
+    userAgent?: string;
+  };
 };
 
 export type JobFolderPrintFile = {
@@ -735,7 +791,7 @@ export async function permanentlyDeleteQuote(id: string): Promise<{ deleted: boo
 }
 
 async function nextInvoiceNumber(all: QuoteRecord[]): Promise<string> {
-  return claimNextNumber(maxNumber(all, "invoiceNumber", /^INV-(\d+)$/, 0) + 1, (n) => `INV-${String(n).padStart(4, "0")}`);
+  return claimNextNumber(maxNumber(all.filter((r) => !r.order), "invoiceNumber", /^INV-(\d+)$/, 0) + 1, (n) => `INV-${String(n).padStart(4, "0")}`);
 }
 
 // Converts a quote into an invoice by creating a brand-new, separate invoice
@@ -1297,5 +1353,153 @@ export function setJobFolderDetails(
       });
     }
     return next;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Orders
+// ---------------------------------------------------------------------------
+
+/** The stage to show: paid in full counts as Paid once it's past a quote. */
+export function displayStage(record: QuoteRecord): OrderStage {
+  const stage = record.order?.stage ?? "quote";
+  if (stage === "done" || stage === "quote") return stage;
+  const total = record.computed.grandTotal;
+  if (total > 0 && (record.amountPaid ?? 0) >= total - 0.005) return "paid";
+  return stage;
+}
+
+// New order: takes the next number from the quote sequence (so numbers
+// continue from the last QT-), and its invoice shares it as INV-<n>.
+export async function createOrder(
+  input: QuoteInput,
+  computed: ComputedQuote,
+  stage: OrderStage = "quote"
+): Promise<CreateResult> {
+  const id = uuid();
+  const all = await getQuotes();
+  const quoteNumber = await nextQuoteNumber(all);
+  const n = quoteNumber.replace(/^QT-/, "");
+  const invoiceNumber = `INV-${n}`;
+  // Reserve INV-<n> so a classic invoice can never take the same label.
+  if (isPersistent()) {
+    try {
+      await claimBlob(`quote-numbers/${invoiceNumber}.json`, JSON.stringify({ claimedAt: new Date().toISOString(), order: id }));
+    } catch (err) {
+      console.error(`quotes-store: couldn't reserve ${invoiceNumber}`, err);
+    }
+  }
+  const now = new Date().toISOString();
+  const record: QuoteRecord = {
+    id,
+    createdAt: now,
+    updatedAt: now,
+    input,
+    computed,
+    status: "invoice",
+    quoteNumber,
+    invoiceNumber,
+    invoiceStatus: "unpaid",
+    order: { number: n, stage, stageAt: { [stage]: now } },
+  };
+  const { persisted } = await writeRecord(record);
+  return { record, persisted };
+}
+
+export async function getOrders(): Promise<QuoteRecord[]> {
+  return (await getQuotes()).filter((r) => r.order);
+}
+
+async function mutateRecord(
+  id: string,
+  change: (record: QuoteRecord) => QuoteRecord | null
+): Promise<{ record: QuoteRecord | null; persisted: boolean }> {
+  const existing = await readRecord(id);
+  if (!existing) return { record: null, persisted: true };
+  const next = change(existing);
+  if (!next) return { record: existing, persisted: true };
+  const updated = { ...next, updatedAt: new Date().toISOString() };
+  const { persisted } = await writeRecord(updated);
+  return { record: updated, persisted };
+}
+
+export function setOrderStage(id: string, stage: OrderStage) {
+  return mutateRecord(id, (r) => {
+    if (!r.order) return null;
+    const now = new Date().toISOString();
+    return { ...r, order: { ...r.order, stage, stageAt: { ...r.order.stageAt, [stage]: r.order.stageAt?.[stage] ?? now } } };
+  });
+}
+
+export function addOrderSentDoc(id: string, entry: OrderSentDoc) {
+  return mutateRecord(id, (r) => {
+    if (!r.order) return null;
+    const order: OrderInfo = { ...r.order, sent: [...(r.order.sent ?? []), entry].slice(-50) };
+    // Sending the invoice moves a quote/order along to Invoiced.
+    if (entry.doc === "invoice" && (order.stage === "quote" || order.stage === "order")) {
+      order.stage = "invoiced";
+      order.stageAt = { ...order.stageAt, invoiced: order.stageAt?.invoiced ?? entry.sentAt };
+    }
+    return { ...r, order };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Mock-up approvals
+// ---------------------------------------------------------------------------
+
+const approvalIndex = new Map<string, { recordId: string; approvalId: string }>();
+const approvalPath = (tokenHash: string) => `approvals/${tokenHash}.json`;
+export const hashApprovalToken = (token: string) => createHash("sha256").update(token).digest("hex");
+
+export async function createApproval(
+  recordId: string,
+  approval: Omit<MockupApproval, "status" | "createdAt">
+): Promise<{ record: QuoteRecord | null; persisted: boolean }> {
+  const full: MockupApproval = { ...approval, status: "pending", createdAt: new Date().toISOString() };
+  approvalIndex.set(full.tokenHash, { recordId, approvalId: full.id });
+  if (isPersistent()) {
+    await put(approvalPath(full.tokenHash), JSON.stringify({ recordId, approvalId: full.id }), {
+      access: "private",
+      addRandomSuffix: false,
+      allowOverwrite: false,
+      contentType: "application/json",
+    });
+  }
+  return mutateRecord(recordId, (r) => ({ ...r, approvals: [...(r.approvals ?? []), full].slice(-30) }));
+}
+
+export async function findApprovalByToken(
+  token: string
+): Promise<{ record: QuoteRecord; approval: MockupApproval } | null> {
+  if (!/^[A-Za-z0-9_-]{20,100}$/.test(token)) return null;
+  const tokenHash = hashApprovalToken(token);
+  const ref = approvalIndex.get(tokenHash) ?? (isPersistent() ? await fetchBlobJson<{ recordId: string; approvalId: string }>(approvalPath(tokenHash)) : null);
+  if (!ref) return null;
+  const record = await readRecord(ref.recordId);
+  if (!record || record.deletedAt) return null;
+  const approval = record.approvals?.find((a) => a.id === ref.approvalId && a.tokenHash === tokenHash);
+  return approval ? { record, approval } : null;
+}
+
+export function respondToApproval(
+  recordId: string,
+  approvalId: string,
+  status: "approved" | "changes",
+  response: NonNullable<MockupApproval["response"]>
+) {
+  return mutateRecord(recordId, (r) => {
+    const list = r.approvals ?? [];
+    const target = list.find((a) => a.id === approvalId);
+    if (!target || target.status !== "pending") return null;
+    return { ...r, approvals: list.map((a) => (a.id === approvalId ? { ...a, status, response } : a)) };
+  });
+}
+
+export function cancelApproval(recordId: string, approvalId: string) {
+  return mutateRecord(recordId, (r) => {
+    const list = r.approvals ?? [];
+    if (!list.some((a) => a.id === approvalId && a.status === "pending")) return null;
+    return { ...r, approvals: list.map((a) => (a.id === approvalId ? { ...a, status: "cancelled" as const } : a)) };
   });
 }
