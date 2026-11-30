@@ -5260,7 +5260,7 @@ export default function AdminQuoteBuilder({
           effect above (see generateQuote's useEffect) keeps it live as
           items are added, edited, or removed. */}
       {(mode === "quick" || activeRecord) && (
-        <div className="sticky bottom-0 left-0 right-0 -mx-4 sm:mx-0 bg-admin-card/95 backdrop-blur border-t border-admin-ink/10 shadow-sm px-4 py-3 flex flex-wrap items-center justify-end gap-4 text-sm text-admin-ink z-30">
+        <div className="sticky bottom-0 max-[599px]:bottom-[calc(58px+env(safe-area-inset-bottom))] left-0 right-0 -mx-4 sm:mx-0 bg-admin-card/95 backdrop-blur border-t border-admin-ink/10 shadow-sm px-4 py-3 flex flex-wrap items-center justify-end gap-4 text-sm text-admin-ink z-30">
           <span className="text-admin-ink/80">
             Subtotal{" "}
             <span className="text-admin-ink font-medium">${(quote?.subtotalBeforeTax ?? 0).toFixed(2)}</span>

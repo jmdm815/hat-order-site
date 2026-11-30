@@ -146,3 +146,39 @@ body {
 .gs-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .gs-btn:focus-visible, .gs-btn-primary:focus-visible { outline: 2px solid #2d6cdf; outline-offset: 2px; }
 .gs-checker { background-color: #fff; background-image: linear-gradient(45deg, #eceef3 25%, transparent 25%), linear-gradient(-45deg, #eceef3 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #eceef3 75%), linear-gradient(-45deg, transparent 75%, #eceef3 75%); background-size: 16px 16px; background-position: 0 0, 0 8px, 8px -8px, -8px 0; }
+
+/* ---------------------------------------------------------------------------
+   Admin on phones (iPhone Duo folded front screen and other narrow phones)
+   --------------------------------------------------------------------------- */
+@media (max-width: 1023px) {
+  /* iOS zooms into any field under 16px; keep admin fields at 16px. */
+  .admin-main input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+  .admin-main select,
+  .admin-main textarea {
+    font-size: 16px;
+  }
+}
+@media (max-width: 599px) {
+  /* Quote / invoice list: each row becomes a card instead of a wide table. */
+  .admin-main .qlist { min-width: 0; }
+  .admin-main .qlist thead { display: none; }
+  .admin-main .qlist tbody { display: block; }
+  .admin-main .qlist tr {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "check num act" "check cust total" "check status date";
+    align-items: center;
+    column-gap: 6px;
+    padding: 8px 4px;
+  }
+  .admin-main .qlist td { padding: 2px 6px; }
+  .admin-main .qlist .c-check { grid-area: check; align-self: start; padding-top: 10px; }
+  .admin-main .qlist .c-num { grid-area: num; }
+  .admin-main .qlist .c-cust { grid-area: cust; }
+  .admin-main .qlist .c-units { display: none; }
+  .admin-main .qlist .c-total { grid-area: total; font-size: 15px; }
+  .admin-main .qlist .c-status { grid-area: status; }
+  .admin-main .qlist .c-date { grid-area: date; text-align: right; font-size: 12px; }
+  .admin-main .qlist .c-act { grid-area: act; }
+  .admin-main .qlist input[type="checkbox"] { width: 20px; height: 20px; }
+}

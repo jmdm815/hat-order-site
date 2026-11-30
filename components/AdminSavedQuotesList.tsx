@@ -535,7 +535,7 @@ export default function AdminSavedQuotesList({ view, refreshToken, onEdit }: Pro
               an overflow-x-auto div). min-w-[640px] keeps columns from
               getting crushed illegibly thin before the scrollbar kicks in. */}
           <div className="overflow-x-auto rounded-2xl">
-          <table className="w-full min-w-[640px] text-sm border-collapse">
+          <table className="qlist w-full min-w-[640px] text-sm border-collapse">
             <thead>
               <tr className="text-left text-[11px] uppercase tracking-wide text-admin-ink/50 border-b border-admin-ink/10">
                 <th className="px-3 py-2 w-8">
@@ -565,7 +565,7 @@ export default function AdminSavedQuotesList({ view, refreshToken, onEdit }: Pro
                       i % 2 === 1 ? "bg-admin-ink/[0.025]" : ""
                     } ${view !== "deleted" ? "cursor-pointer hover:bg-admin-ink/[0.07]" : ""} ${selected.has(r.id) ? "!bg-admin-accent/10" : ""}`}
                   >
-                    <td className="px-3 py-2.5 align-middle" onClick={(e) => e.stopPropagation()}>
+                    <td className="c-check px-3 py-2.5 align-middle" onClick={(e) => e.stopPropagation()}>
                       <input
                         type="checkbox"
                         aria-label={`Select ${(r.status === "invoice" ? r.invoiceNumber : r.quoteNumber) ?? "record"}`}
@@ -573,7 +573,7 @@ export default function AdminSavedQuotesList({ view, refreshToken, onEdit }: Pro
                         onChange={() => toggleOne(r.id)}
                       />
                     </td>
-                    <td className="px-3 py-2.5 align-middle whitespace-nowrap">
+                    <td className="c-num px-3 py-2.5 align-middle whitespace-nowrap">
                       {view !== "deleted" ? (
                         <DocNumberButton id={r.id} number={(r.status === "invoice" ? r.invoiceNumber : r.quoteNumber) ?? (r.potential ? "Potential" : "Open")} />
                       ) : (
@@ -582,7 +582,7 @@ export default function AdminSavedQuotesList({ view, refreshToken, onEdit }: Pro
                         </span>
                       )}
                     </td>
-                    <td className="px-3 py-2.5 align-middle min-w-0">
+                    <td className="c-cust px-3 py-2.5 align-middle min-w-0">
                       <CustomerNameLink name={customer} customerId={view !== "deleted" ? owners[r.id]?.id : undefined} />
                       <div className="flex items-center gap-1.5 flex-wrap mt-1 ml-[42px] empty:hidden">
                         {view === "potential" && (
@@ -624,10 +624,10 @@ export default function AdminSavedQuotesList({ view, refreshToken, onEdit }: Pro
                         )}
                       </div>
                     </td>
-                    <td className="px-3 py-2.5 align-middle text-right text-admin-ink/72 whitespace-nowrap">
+                    <td className="c-units px-3 py-2.5 align-middle text-right text-admin-ink/72 whitespace-nowrap">
                       {r.computed.totalQuantity}
                     </td>
-                    <td className="px-3 py-2.5 align-middle text-right font-medium text-admin-ink whitespace-nowrap">
+                    <td className="c-total px-3 py-2.5 align-middle text-right font-medium text-admin-ink whitespace-nowrap">
                       ${r.computed.grandTotal.toFixed(2)}
                       {partiallyPaid && (
                         <div className="text-[11px] font-normal text-admin-ink/55">
@@ -635,7 +635,7 @@ export default function AdminSavedQuotesList({ view, refreshToken, onEdit }: Pro
                         </div>
                       )}
                     </td>
-                    <td className="px-3 py-2.5 align-middle whitespace-nowrap">
+                    <td className="c-status px-3 py-2.5 align-middle whitespace-nowrap">
                       {view === "deleted" && r.deletedAt ? (
                         <>
                           <div className="text-admin-ink/72">{new Date(r.deletedAt).toLocaleDateString()}</div>
@@ -667,11 +667,11 @@ export default function AdminSavedQuotesList({ view, refreshToken, onEdit }: Pro
                       )}
                     </td>
                     {view !== "deleted" && (
-                      <td className="px-3 py-2.5 align-middle text-admin-ink/72 whitespace-nowrap">
+                      <td className="c-date px-3 py-2.5 align-middle text-admin-ink/72 whitespace-nowrap">
                         {new Date(r.updatedAt).toLocaleDateString()}
                       </td>
                     )}
-                    <td className="px-3 py-2.5 align-middle text-right relative">
+                    <td className="c-act px-3 py-2.5 align-middle text-right relative">
                       <button
                         onClick={(e) => {
                           e.stopPropagation();

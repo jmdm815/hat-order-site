@@ -265,13 +265,13 @@ export default function AdminCustomersManager() {
         <h3 className="text-sm font-semibold text-admin-ink">
           Customers <span className="text-admin-ink/62 font-normal">({customers.length})</span>
         </h3>
-        <div className="flex items-center gap-2 flex-1 min-w-[200px] max-w-xl ml-auto">
+        <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[200px] max-w-xl ml-auto">
           <input
             type="text"
             placeholder="Search customers by name, company, email, or phone…"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="flex-1 border border-admin-ink/20 rounded-xl px-3 py-2 text-sm"
+            className="flex-1 basis-full min-[600px]:basis-0 min-w-0 border border-admin-ink/20 rounded-xl px-3 py-2 text-sm"
           />
           <button
             onClick={toggleSelectMode}

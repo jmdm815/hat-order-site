@@ -131,6 +131,77 @@ function Nav({ active, labels, onNavigate }: { active?: string; labels: Record<s
   );
 }
 
+// Phone layouts (iPhone Duo):
+// - folded front screen (under 600 pt wide): top bar + bottom tab bar, with
+//   every other section in a "More" sheet;
+// - unfolded inner screen (600 to 1023 pt): a slim icon rail on the left
+//   plus the same "More" sheet;
+// - 1024 pt and up (computers): the full sidebar.
+const TABS: string[] = ["quotes", "invoices", "jobs", "customers"];
+const RAIL: string[] = ["quotes", "potential-quotes", "invoices", "customers", "jobs", "tasks", "reports", "dtf-orders"];
+const SHORT: Record<string, string> = { "potential-quotes": "Potential", "dtf-orders": "DTF", "quick-quote": "Quick", "sanmar-order": "SanMar" };
+const ALL_ITEMS: Item[] = GROUPS.flatMap((g) => g.items);
+const itemById = (id: string) => ALL_ITEMS.find((i) => i.id === id)!;
+
+function MoreSheet({ active, labels, onClose }: { active?: string; labels: Record<string, string>; onClose: () => void }) {
+  const [q, setQ] = useState("");
+  const query = q.trim().toLowerCase();
+  return (
+    <div className="lg:hidden fixed inset-0 z-50 flex items-end min-[600px]:items-stretch" role="dialog" aria-modal="true" aria-label="All sections">
+      <button aria-label="Close" className="absolute inset-0 bg-black/40" onClick={onClose} />
+      <div className="relative w-full min-[600px]:w-[380px] min-[600px]:ml-[84px] max-h-[88dvh] min-[600px]:max-h-none min-[600px]:h-full bg-admin-card rounded-t-2xl min-[600px]:rounded-none shadow-xl flex flex-col pb-safe min-[600px]:pt-safe">
+        <div className="px-4 pt-3 pb-2 flex items-center gap-2 border-b border-admin-ink/10">
+          <span className="min-[600px]:hidden absolute left-1/2 -translate-x-1/2 top-1.5 w-10 h-1 rounded-full bg-admin-ink/20" aria-hidden />
+          <input
+            type="search"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder="Find a section"
+            aria-label="Find a section"
+            className="flex-1 min-w-0 h-11 mt-1 rounded-xl bg-admin-ink/[0.05] px-3 text-base text-admin-ink placeholder:text-admin-ink/45 outline-none focus:ring-2 focus:ring-admin-accent/40"
+          />
+          <button onClick={onClose} className="mt-1 h-11 px-3 rounded-xl text-[15px] font-semibold text-admin-ink hover:bg-admin-ink/[0.06]">Close</button>
+        </div>
+        <nav className="flex-1 overflow-y-auto overscroll-contain px-3 py-3 space-y-5">
+          {GROUPS.map((g) => {
+            const items = g.items.filter((it) => !query || (labels[it.id] ?? it.label).toLowerCase().includes(query));
+            if (!items.length) return null;
+            return (
+              <div key={g.title}>
+                <p className="px-1 mb-2 text-[13px] font-semibold text-admin-ink/55">{g.title}</p>
+                <ul className="grid grid-cols-2 gap-2">
+                  {items.map((it) => {
+                    const on = it.id === active;
+                    return (
+                      <li key={it.id}>
+                        <Link
+                          href={it.href}
+                          onClick={onClose}
+                          aria-current={on ? "page" : undefined}
+                          className={`flex items-center gap-2.5 min-h-[52px] px-3 rounded-xl text-[15px] leading-tight ${
+                            on ? "bg-admin-accent text-admin-accent-ink font-semibold" : "bg-admin-ink/[0.04] text-admin-ink active:bg-admin-ink/[0.1]"
+                          }`}
+                        >
+                          <Icon name={it.icon} className="w-5 h-5 shrink-0" />
+                          <span className="min-w-0">{labels[it.id] ?? it.label}</span>
+                        </Link>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            );
+          })}
+          <Link href="/" onClick={onClose} className="flex items-center gap-2.5 min-h-[48px] px-3 rounded-xl text-[15px] text-admin-ink/70 active:bg-admin-ink/[0.08]">
+            <Icon name="external" className="w-5 h-5" />
+            View storefront
+          </Link>
+        </nav>
+      </div>
+    </div>
+  );
+}
+
 export default function AdminShell({ active, children }: { active?: string; children: React.ReactNode }) {
   const [open, setOpen] = useState(false);
   const [labels, setLabels] = useState<Record<string, string>>({});
@@ -149,8 +220,15 @@ export default function AdminShell({ active, children }: { active?: string; chil
     if (!open) return;
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => { window.removeEventListener("keydown", onKey); document.body.style.overflow = prev; };
   }, [open]);
+
+  const label = (id: string) => labels[id] ?? itemById(id).label;
+  const title = (active && (labels[active] ?? ADMIN_SECTION_LABELS[active])) || "Admin";
+  const moreActive = !!active && !TABS.includes(active);
+  const railMoreActive = !!active && !RAIL.includes(active);
 
   const brand = (
     <Link href="/admin?tab=quotes" className="flex items-center gap-2.5 min-w-0">
@@ -169,45 +247,99 @@ export default function AdminShell({ active, children }: { active?: string; chil
       </Link>
     </div>
   );
+  const moreIcon = (
+    <svg viewBox="0 0 24 24" fill="currentColor" className="w-6 h-6" aria-hidden><circle cx="5" cy="12" r="1.9" /><circle cx="12" cy="12" r="1.9" /><circle cx="19" cy="12" r="1.9" /></svg>
+  );
 
   return (
     <div className="flex-1 flex min-h-screen bg-admin-bg">
-      {/* Desktop sidebar */}
+      {/* Computer: full sidebar */}
       <aside className="hidden lg:flex flex-col w-64 shrink-0 bg-admin-card border-r border-admin-ink/10 sticky top-0 h-screen">
         <div className="px-5 h-16 flex items-center border-b border-admin-ink/10">{brand}</div>
         <Nav active={active} labels={labels} />
         {footer}
       </aside>
 
-      {/* Mobile drawer */}
-      {open && (
-        <div className="lg:hidden fixed inset-0 z-50">
-          <button aria-label="Close menu" className="absolute inset-0 bg-black/40" onClick={() => setOpen(false)} />
-          <aside className="absolute inset-y-0 left-0 w-72 max-w-[85vw] bg-admin-card flex flex-col shadow-xl pt-safe">
-            <div className="px-4 h-16 flex items-center justify-between border-b border-admin-ink/10">
-              {brand}
-              <button onClick={() => setOpen(false)} className="p-2 rounded-lg text-admin-ink/70 hover:bg-admin-ink/[0.06]" aria-label="Close menu">
-                <Icon name="close" className="w-5 h-5" />
-              </button>
-            </div>
-            <Nav active={active} labels={labels} onNavigate={() => setOpen(false)} />
-            {footer}
-          </aside>
-        </div>
-      )}
+      {/* Unfolded phone: icon rail */}
+      <aside className="hidden min-[600px]:flex lg:hidden flex-col items-stretch w-[84px] shrink-0 bg-admin-card border-r border-admin-ink/10 sticky top-0 h-[100dvh] pt-safe pb-safe">
+        <Link href="/admin?tab=quotes" aria-label="JM Digital Media admin home" className="grid place-items-center h-16 border-b border-admin-ink/10">
+          <span className="grid place-items-center w-9 h-9 rounded-lg bg-admin-accent text-admin-accent-ink text-sm font-bold">JM</span>
+        </Link>
+        <nav className="flex-1 overflow-y-auto py-2 px-1.5 space-y-1" aria-label="Main sections">
+          {RAIL.map((id) => {
+            const it = itemById(id);
+            const on = id === active;
+            return (
+              <Link
+                key={id}
+                href={it.href}
+                aria-current={on ? "page" : undefined}
+                className={`flex flex-col items-center justify-center gap-1 min-h-[58px] [@media(max-height:600px)]:min-h-[48px] [@media(max-height:600px)]:gap-0.5 rounded-xl text-[11px] leading-tight text-center ${
+                  on ? "bg-admin-accent text-admin-accent-ink font-semibold" : "text-admin-ink/75 active:bg-admin-ink/[0.08]"
+                }`}
+              >
+                <Icon name={it.icon} className="w-[22px] h-[22px]" />
+                <span className="px-0.5 line-clamp-2">{labels[id] ?? SHORT[id] ?? it.label}</span>
+              </Link>
+            );
+          })}
+        </nav>
+        <button
+          onClick={() => setOpen(true)}
+          aria-expanded={open}
+          className={`mx-1.5 mb-2 flex flex-col items-center justify-center gap-1 min-h-[58px] rounded-xl text-[11px] ${
+            railMoreActive ? "bg-admin-accent text-admin-accent-ink font-semibold" : "text-admin-ink/75 active:bg-admin-ink/[0.08]"
+          }`}
+        >
+          {moreIcon}
+          All
+        </button>
+      </aside>
+
+      {open && <MoreSheet active={active} labels={labels} onClose={() => setOpen(false)} />}
 
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Mobile top bar */}
-        <header className="lg:hidden sticky top-0 z-40 bg-admin-card border-b border-admin-ink/10 pt-safe">
-          <div className="h-14 px-3 flex items-center gap-2">
-            <button onClick={() => setOpen(true)} className="p-2 rounded-lg text-admin-ink hover:bg-admin-ink/[0.06]" aria-label="Open menu">
-              <Icon name="menu" className="w-6 h-6" />
-            </button>
-            <span className="font-semibold text-admin-ink truncate">{(active && (labels[active] ?? ADMIN_SECTION_LABELS[active])) || "Admin"}</span>
+        {/* Phones: top bar with the section name */}
+        <header className="lg:hidden sticky top-0 z-40 bg-admin-card/95 backdrop-blur border-b border-admin-ink/10 pt-safe">
+          <div className="h-12 min-[600px]:h-14 px-4 flex items-center gap-3">
+            <Link href="/admin?tab=quotes" aria-label="Admin home" className="min-[600px]:hidden grid place-items-center w-8 h-8 rounded-lg bg-admin-accent text-admin-accent-ink text-xs font-bold shrink-0">JM</Link>
+            <span className="font-semibold text-[17px] text-admin-ink truncate">{title}</span>
           </div>
         </header>
-        <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 lg:py-8">{children}</main>
+        <main className="admin-main flex-1 w-full max-w-6xl mx-auto px-4 sm:px-5 lg:px-8 pt-4 lg:py-8 pb-[calc(84px+env(safe-area-inset-bottom))] min-[600px]:pb-8">{children}</main>
       </div>
+
+      {/* Folded phone: bottom tab bar */}
+      <nav className="min-[600px]:hidden fixed bottom-0 inset-x-0 z-40 bg-admin-card/95 backdrop-blur border-t border-admin-ink/10 pb-safe" aria-label="Main sections">
+        <ul className="grid grid-cols-5">
+          {TABS.map((id) => {
+            const it = itemById(id);
+            const on = id === active;
+            return (
+              <li key={id}>
+                <Link
+                  href={it.href}
+                  aria-current={on ? "page" : undefined}
+                  className={`flex flex-col items-center justify-center gap-0.5 h-[58px] text-[11px] ${on ? "text-admin-accent font-semibold" : "text-admin-ink/60"}`}
+                >
+                  <Icon name={it.icon} className="w-6 h-6" />
+                  <span className="truncate max-w-full px-1">{label(id)}</span>
+                </Link>
+              </li>
+            );
+          })}
+          <li>
+            <button
+              onClick={() => setOpen(true)}
+              aria-expanded={open}
+              className={`w-full flex flex-col items-center justify-center gap-0.5 h-[58px] text-[11px] ${moreActive ? "text-admin-accent font-semibold" : "text-admin-ink/60"}`}
+            >
+              {moreIcon}
+              More
+            </button>
+          </li>
+        </ul>
+      </nav>
     </div>
   );
 }
