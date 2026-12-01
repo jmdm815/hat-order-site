@@ -358,7 +358,7 @@ const TOOLS: Tool[] = [
   {
     name: "update_quote",
     title: "Change a quote or invoice",
-    description: `Replace the content of an existing quote or invoice (get_quote returns its current input; change it and send the whole object back). Prices are recomputed.\n\n${QUOTE_INPUT_DOC}`,
+    description: `Replace the content of an existing quote or invoice (get_quote returns its current input; change it and send the whole object back). Prices are recomputed. Add kind: "order" to the input to also turn it into an order (same as convert_to_order).\n\n${QUOTE_INPUT_DOC}`,
     inputSchema: {
       type: "object",
       properties: { id: { type: "string" }, input: { type: "object" } },
@@ -367,7 +367,13 @@ const TOOLS: Tool[] = [
     annotations: { readOnlyHint: false, destructiveHint: false },
     run: async (a, ctx) => {
       const rec = await findRecord(ctx, str(a.id));
-      const { record } = await admin(ctx, `/api/admin/quotes/${rec.id}`, { method: "PUT", body: a.input });
+      // kind: "order" inside the input (same word create_quote's API uses) also
+      // turns the record into an order after saving; it isn't stored.
+      const { kind, ...input } = (a.input as Json) ?? {};
+      let { record } = await admin(ctx, `/api/admin/quotes/${rec.id}`, { method: "PUT", body: input });
+      if (kind === "order" && !(record as Json).order) {
+        ({ record } = await admin(ctx, `/api/admin/quotes/${rec.id}/to-order`, { method: "POST", body: {} }));
+      }
       return { updated: true, ...summarizeRecord(record as Json, ctx, true) };
     },
   },
