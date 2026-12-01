@@ -1495,6 +1495,59 @@ export async function createOrder(
   return { record, persisted };
 }
 
+// Turns an existing quote or classic invoice into an order, in place (same
+// record id, pay page and payments). Numbers already on the record are kept:
+// a sent invoice never changes its label. What's missing is filled in the
+// order way — a quote gets INV-<n> to match its QT-<n>; a classic invoice
+// takes its source quote's number (or a new QT number) as its quote view.
+// Already an order: returned as-is.
+export async function convertRecordToOrder(
+  id: string,
+  stage?: OrderStage
+): Promise<{ record: QuoteRecord | null; persisted: boolean; reason?: "not_found" | "deleted" }> {
+  const existing = await readRecord(id);
+  if (!existing) return { record: null, persisted: true, reason: "not_found" };
+  if (existing.deletedAt) return { record: null, persisted: true, reason: "deleted" };
+  if (existing.order) return { record: existing, persisted: true };
+
+  const quoteNumber =
+    existing.quoteNumber ?? existing.linkedQuoteNumber ?? (await nextQuoteNumber(await getQuotes()));
+  const n = quoteNumber.replace(/^QT-/, "");
+  let invoiceNumber = existing.invoiceNumber;
+  if (!invoiceNumber) {
+    invoiceNumber = `INV-${n}`;
+    if (isPersistent()) {
+      try {
+        await claimBlob(`quote-numbers/${invoiceNumber}.json`, JSON.stringify({ claimedAt: new Date().toISOString(), order: id }));
+      } catch (err) {
+        console.error(`quotes-store: couldn't reserve ${invoiceNumber}`, err);
+      }
+    }
+  }
+  const wasQuote = existing.status === "quote";
+  const startStage: OrderStage = stage ?? (wasQuote ? "quote" : "order");
+
+  const result = await atomicUpdate(id, (r) => {
+    if (r.order || r.deletedAt) return null;
+    const now = new Date().toISOString();
+    const paid = r.amountPaid ?? 0;
+    const total = r.computed.grandTotal;
+    const invoiceStatus: InvoicePaymentStatus =
+      r.invoiceStatus ?? (paid <= 0 ? "unpaid" : paid >= total - 0.005 ? "paid" : "partially_paid");
+    return {
+      ...r,
+      status: "invoice",
+      quoteNumber,
+      invoiceNumber,
+      invoiceStatus,
+      potential: undefined,
+      order: { number: n, stage: startStage, stageAt: { [startStage]: now } },
+      updatedAt: now,
+    };
+  });
+  return result;
+}
+
 export async function getOrders(): Promise<QuoteRecord[]> {
   return (await getQuotes()).filter((r) => r.order);
 }
