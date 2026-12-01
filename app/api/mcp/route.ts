@@ -81,9 +81,11 @@ function summarizeComputed(c: Json | undefined) {
 function summarizeRecord(r: Json, ctx: Ctx, full = false) {
   const input = (r.input as Json) ?? {};
   const computed = r.computed as Json | undefined;
+  const order = r.order as Json | undefined;
   return {
     id: r.id,
     number: r.invoiceNumber ?? r.quoteNumber ?? (r.potential ? "Potential quote" : undefined),
+    ...(order ? { order: { number: order.number, stage: order.stage, quoteNumber: r.quoteNumber, invoiceNumber: r.invoiceNumber } } : {}),
     status: r.potential ? "potential" : r.status,
     invoiceStatus: r.invoiceStatus,
     customer: [input.customerName, input.customerCompany].filter(Boolean).join(" / ") || undefined,
@@ -94,7 +96,7 @@ function summarizeRecord(r: Json, ctx: Ctx, full = false) {
     amountPaid: round(r.amountPaid),
     archived: r.archivedAt ? true : undefined,
     payPageUrl: `${ctx.origin}/pay/${r.id}`,
-    adminUrl: `${ctx.origin}/admin?tab=${r.status === "invoice" ? "invoices" : "quotes"}`,
+    adminUrl: order ? `${ctx.origin}/admin/orders` : `${ctx.origin}/admin?tab=${r.status === "invoice" ? "invoices" : "quotes"}`,
     ...(full ? { details: summarizeComputed(computed), customerNotes: input.customerNotes, internalNotes: input.notes, input } : {}),
   };
 }
@@ -102,11 +104,19 @@ function summarizeRecord(r: Json, ctx: Ctx, full = false) {
 async function findRecord(ctx: Ctx, idOrNumber: string): Promise<Json> {
   const want = idOrNumber.trim();
   if (!want) throw new ToolError("Give a quote id or number.");
-  const { quotes } = await admin(ctx, "/api/admin/quotes");
-  const match = (quotes as Json[]).find(
-    (q) => q.id === want || lc(q.quoteNumber) === want.toLowerCase() || lc(q.invoiceNumber) === want.toLowerCase()
+  const { quotes } = await admin(ctx, "/api/admin/quotes?orders=1");
+  const w = want.toLowerCase();
+  const orderNo = w.replace(/^(order\s*)?#/, "");
+  const matches = (quotes as Json[]).filter(
+    (q) =>
+      q.id === want ||
+      lc(q.quoteNumber) === w ||
+      lc(q.invoiceNumber) === w ||
+      (q.order && lc((q.order as Json).number) === orderNo && /^(order\s*)?#/.test(w))
   );
-  if (!match) throw new ToolError(`No quote or invoice "${want}".`);
+  // A converted quote keeps its QT number on the archived copy; the live record wins.
+  const match = matches.find((q) => !q.archivedAt) ?? matches[0];
+  if (!match) throw new ToolError(`No quote, invoice or order "${want}".`);
   return match;
 }
 
@@ -239,20 +249,20 @@ const TOOLS: Tool[] = [
   {
     name: "list_quotes",
     title: "List quotes and invoices",
-    description: "Recent quotes, invoices and potential quotes, newest first. Filter by customer text or status.",
+    description: "Recent quotes, invoices, orders and potential quotes, newest first. Filter by customer text or status (\"order\" lists only orders).",
     inputSchema: {
       type: "object",
       properties: {
         customer: { type: "string", description: "Part of the customer name, company or email." },
         customerId: { type: "string" },
-        status: { type: "string", enum: ["quote", "invoice", "potential", "unpaid", "all"] },
+        status: { type: "string", enum: ["quote", "invoice", "order", "potential", "unpaid", "all"] },
         includeArchived: { type: "boolean" },
         limit: { type: "number", description: "Default 20, max 100." },
       },
     },
     annotations: { readOnlyHint: true },
     run: async (a, ctx) => {
-      const { quotes } = await admin(ctx, "/api/admin/quotes");
+      const { quotes } = await admin(ctx, "/api/admin/quotes?orders=1");
       const want = lc(a.customer);
       const status = str(a.status) || "all";
       const limit = Math.min(100, Math.max(1, Number(a.limit) || 20));
@@ -261,9 +271,10 @@ const TOOLS: Tool[] = [
         if (q.archivedAt && !a.includeArchived) return false;
         if (a.customerId && input.customerId !== a.customerId) return false;
         if (want && !JSON.stringify([input.customerName, input.customerCompany, input.customerEmail]).toLowerCase().includes(want)) return false;
+        if (status === "order") return Boolean(q.order);
         if (status === "potential") return q.potential === true;
         if (status === "quote") return q.status === "quote" && !q.potential;
-        if (status === "invoice") return q.status === "invoice";
+        if (status === "invoice") return q.status === "invoice" && !q.order;
         if (status === "unpaid") return q.status === "invoice" && q.invoiceStatus !== "paid";
         return true;
       });
@@ -273,7 +284,7 @@ const TOOLS: Tool[] = [
   {
     name: "get_quote",
     title: "Get a quote or invoice",
-    description: "Full detail of one quote or invoice by id or number (e.g. QT-1042, INV-1043): lines, prices, totals, notes, pay page link and the stored input (to edit and pass to update_quote).",
+    description: "Full detail of one quote, invoice or order by id or number (e.g. QT-1042, INV-1043, or #1074 for an order): lines, prices, totals, notes, pay page link and the stored input (to edit and pass to update_quote).",
     inputSchema: { type: "object", properties: { id: { type: "string", description: "Record id or number." } }, required: ["id"] },
     annotations: { readOnlyHint: true },
     run: async (a, ctx) => summarizeRecord(await findRecord(ctx, str(a.id)), ctx, true),
@@ -326,20 +337,20 @@ const TOOLS: Tool[] = [
   },
   {
     name: "create_quote",
-    title: "Save a quote or invoice",
-    description: `Save a new quote (default) or invoice in the admin. It gets a number, a PDF and a pay page. Set potential: true to save it to Potential Quotes instead of the Quotes list (for quotes drafted from emails that Jhairson hasn't reviewed).\n\n${QUOTE_INPUT_DOC}`,
+    title: "Save a quote, invoice or order",
+    description: `Save a new quote (default), invoice or order in the admin. It gets a number, a PDF and a pay page. kind "order" makes an order (the Orders section: one record with its quote QT-n and invoice INV-n as views, a stage and mock-up approval) — use it when Jhairson asks for an order. Set potential: true to save it to Potential Quotes instead of the Quotes list (for quotes drafted from emails that Jhairson hasn't reviewed).\n\n${QUOTE_INPUT_DOC}`,
     inputSchema: {
       type: "object",
       properties: {
         input: { type: "object", description: "Quote input object." },
-        kind: { type: "string", enum: ["quote", "invoice"] },
+        kind: { type: "string", enum: ["quote", "invoice", "order"] },
         potential: { type: "boolean" },
       },
       required: ["input"],
     },
     annotations: { readOnlyHint: false, destructiveHint: false },
     run: async (a, ctx) => {
-      const body = { ...(a.input as Json), kind: a.kind === "invoice" ? "invoice" : "quote", potential: a.potential === true };
+      const body = { ...(a.input as Json), kind: a.kind === "invoice" ? "invoice" : a.kind === "order" ? "order" : "quote", potential: a.kind !== "order" && a.potential === true };
       const { record, duplicate } = await admin(ctx, "/api/admin/quotes", { method: "POST", body });
       return { saved: true, duplicate: duplicate || undefined, ...summarizeRecord(record as Json, ctx, true) };
     },
@@ -371,6 +382,27 @@ const TOOLS: Tool[] = [
       const data = await admin(ctx, `/api/admin/quotes/${rec.id}/convert`, { method: "POST", body: {} });
       const inv = (data.invoice ?? data.record) as Json | undefined;
       return inv ? { converted: true, ...summarizeRecord(inv, ctx) } : { converted: true };
+    },
+  },
+  {
+    name: "convert_to_order",
+    title: "Turn a quote or invoice into an order",
+    description:
+      "Turn an existing quote or invoice into an order, in place (same record, pay page and payments), so it shows in the Orders section. Numbers it already has are kept. stage defaults to \"quote\" for a quote and \"order\" for an invoice. Already an order: returned unchanged.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Record id or number." },
+        stage: { type: "string", enum: ["quote", "order", "invoiced", "paid", "done"] },
+      },
+      required: ["id"],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    run: async (a, ctx) => {
+      const rec = await findRecord(ctx, str(a.id));
+      const stage = str(a.stage);
+      const { record } = await admin(ctx, `/api/admin/quotes/${rec.id}/to-order`, { method: "POST", body: stage ? { stage } : {} });
+      return { converted: true, ...summarizeRecord(record as Json, ctx) };
     },
   },
   {
