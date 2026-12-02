@@ -213,7 +213,8 @@ const TOOLS: Tool[] = [
     annotations: { readOnlyHint: true },
     run: async (a, ctx) => {
       // "draw: SF500 | Navy | back" returns the draw_garment link, for clients
-      // whose cached tool list doesn't show draw_garment yet.
+      // whose cached tool list doesn't show draw_garment yet. "draw: photo |
+      // <item description> | front" returns a link to POST your own photo to.
       const draw = /^draw:\s*([^|]+)\|([^|]+)(?:\|\s*(front|back|left|right)\s*)?(?:\|\s*(redraw)\s*)?$/i.exec(str(a.styleNumber));
       if (draw) {
         const view = (draw[3]?.toLowerCase() ?? "front") as "front" | "back" | "left" | "right";
