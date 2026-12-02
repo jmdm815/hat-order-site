@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifyConnectorKey } from "@/lib/connector-key-store";
 import { signPdfLink, type PdfMode } from "@/lib/pdf-link";
+import { signDrawLink } from "@/lib/draw-link";
 
 // ---------------------------------------------------------------------------
 // JM Admin connector (MCP over Streamable HTTP, stateless JSON responses)
@@ -318,6 +319,40 @@ const TOOLS: Tool[] = [
       if (!link) throw new ToolError("AGENT_API_KEY isn't set, so PDF links can't be made.");
       const number = rec.invoiceNumber ?? rec.quoteNumber ?? "quote";
       return { number, mode, url: link.url, expiresAt: link.expiresAt, filename: `${number}${mode === "customer" || mode === "invoice" ? "" : `-${mode}`}.pdf` };
+    },
+  },
+  {
+    name: "draw_garment",
+    title: "Draw a blank garment (AI flat)",
+    description:
+      'A private link (valid 15 minutes) to an "AI drawn" flat tech-pack drawing of a blank catalog garment (solid fill, thin outlines, no shading), the same drawing the Garment Mockups tab makes. Opening the link draws it (up to a few minutes, uses OpenAI credit) or returns the saved drawing if this blank was drawn before. Download the PNG and place the artwork on it yourself. view: front (default) or back.',
+    inputSchema: {
+      type: "object",
+      properties: {
+        styleNumber: { type: "string", description: "e.g. SF500, ST350" },
+        color: { type: "string", description: "Colour name, e.g. Navy" },
+        view: { type: "string", enum: ["front", "back"] },
+        source: { type: "string", enum: ["auto", "sanmar", "ss"] },
+        quality: { type: "string", enum: ["medium", "high"] },
+        notes: { type: "string", description: "Optional extra drawing instructions." },
+        redraw: { type: "boolean", description: "Draw again instead of using the saved drawing (costs credit)." },
+      },
+      required: ["styleNumber", "color"],
+    },
+    annotations: { readOnlyHint: true },
+    run: async (a, ctx) => {
+      const view = str(a.view) === "back" ? "back" : "front";
+      const link = signDrawLink(ctx.origin, {
+        style: str(a.styleNumber),
+        color: str(a.color),
+        view,
+        source: ["sanmar", "ss"].includes(str(a.source)) ? str(a.source) : "auto",
+        quality: str(a.quality) === "high" ? "high" : "medium",
+        notes: str(a.notes).slice(0, 600),
+        redraw: a.redraw === true,
+      });
+      if (!link) throw new ToolError("AGENT_API_KEY isn't set, so drawing links can't be made.");
+      return { url: link.url, expiresAt: link.expiresAt, filename: `${str(a.styleNumber)}-${str(a.color).replace(/[^A-Za-z0-9]+/g, "-")}-${view}-flat.png` };
     },
   },
   {
