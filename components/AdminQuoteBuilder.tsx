@@ -2241,13 +2241,33 @@ export default function AdminQuoteBuilder({
   // cancelling it.
   const skipNextAutosaveRef = useRef(true);
   const autosavePendingRef = useRef(false);
-  const saveQuoteRef = useRef<(opts?: { force?: boolean }) => void>(() => {});
+  const saveQuoteRef = useRef<(opts?: { force?: boolean }) => Promise<boolean>>(async () => true);
   const saveInFlightRef = useRef(false);
   const saveQueuedRef = useRef<null | "normal" | "force">(null);
   const lastSavedBodyRef = useRef<string | null>(null);
+  // The save now running (resolves true when it was stored), what the form
+  // holds right now, and the version of the record the next save builds on.
+  // Refs, so code that waits on a save (ensureSaved, the queued re-save)
+  // reads the latest values instead of the ones from an earlier render.
+  const savePromiseRef = useRef<Promise<boolean> | null>(null);
+  const currentBodyRef = useRef("");
+  const saveMessageOwedRef = useRef(false);
+  const editConflictRef = useRef(false);
+  const expectedUpdatedAtRef = useRef<string | undefined>(initialRecord?.contentUpdatedAt);
   useEffect(() => {
     saveQuoteRef.current = (opts) => saveQuote(opts);
+    currentBodyRef.current = JSON.stringify(buildQuoteInput());
+    editConflictRef.current = !!editConflict;
   });
+  // A record opens already saved: remember what it looked like, so only a
+  // real change counts as unsaved. Without this, opening a quote always
+  // started a background save a moment later (the thumbnails loading was
+  // enough), and "Save changes" was greyed out for the seconds it took —
+  // notes typed in that window were never sent, yet "Quote updated." showed.
+  useEffect(() => {
+    if (activeRecord) lastSavedBodyRef.current = JSON.stringify(buildQuoteInput());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   useEffect(() => {
     if (skipNextAutosaveRef.current) {
       skipNextAutosaveRef.current = false;
@@ -2294,6 +2314,12 @@ export default function AdminQuoteBuilder({
     const tab = window.open("", "_blank");
     try {
       if (recordId) {
+        // The PDF is built from the saved record: save what's on screen first.
+        if (!opts?.recordId && !(await ensureSaved())) {
+          tab?.close();
+          setQuoteError(NOT_SAVED_MESSAGE);
+          return;
+        }
         // A saved record: navigate the tab straight to the PDF route
         // instead of fetching it here and building a Blob object URL. The
         // route's own Content-Disposition ("inline; filename=...") is what
@@ -2344,66 +2370,124 @@ export default function AdminQuoteBuilder({
     }
   }
 
-  async function saveQuote(opts?: { force?: boolean }) {
+  // Resolves true when the record on the server matches what was sent (or
+  // nothing needed saving), false when the save was refused or failed.
+  // `manual` is the "Save changes" button: it always saves, even when the
+  // form looks unchanged, so the click is never silently ignored.
+  async function saveQuote(opts?: { force?: boolean; manual?: boolean }): Promise<boolean> {
     // Autosave stays quiet while a conflict is waiting on the admin's choice.
-    if (editConflict && !opts?.force) return;
+    if (editConflict && !opts?.force) return false;
     // One save at a time: opening an invoice used to fire several background
     // saves at once (each takes seconds), and overlapping saves could undo a
     // payment recorded meanwhile. A save asked for mid-flight runs once after.
     if (saveInFlightRef.current) {
       saveQueuedRef.current = opts?.force ? "force" : saveQueuedRef.current || "normal";
-      return;
+      return savePromiseRef.current ?? false;
     }
     // Nothing changed since the last save: skip it.
-    if (activeRecord && !opts?.force) {
+    if (activeRecord && !opts?.force && !opts?.manual) {
       const body = JSON.stringify(buildQuoteInput());
-      if (body === lastSavedBodyRef.current) return;
+      if (body === lastSavedBodyRef.current) {
+        setSaving(false);
+        // The save before this one already stored everything: say so now.
+        if (saveMessageOwedRef.current) {
+          saveMessageOwedRef.current = false;
+          setSaveMessage("Quote updated.");
+        }
+        return true;
+      }
     }
     saveInFlightRef.current = true;
     setSaving(true);
     setSaveMessage(null);
     setQuoteError(null);
-    try {
-      const isUpdate = !!activeRecord;
-      const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (isUpdate && !opts?.force && activeRecord!.contentUpdatedAt) {
-        headers["x-expected-updated-at"] = activeRecord!.contentUpdatedAt;
+    const run = (async (): Promise<boolean> => {
+      try {
+        const isUpdate = !!activeRecord;
+        const headers: Record<string, string> = { "Content-Type": "application/json" };
+        const expected = expectedUpdatedAtRef.current ?? activeRecord?.contentUpdatedAt;
+        if (isUpdate && !opts?.force && expected) {
+          headers["x-expected-updated-at"] = expected;
+        }
+        const sentBody = JSON.stringify(buildQuoteInput());
+        const res = await fetch(isUpdate ? `/api/admin/quotes/${activeRecord!.id}` : "/api/admin/quotes", {
+          method: isUpdate ? "PUT" : "POST",
+          headers,
+          body: isUpdate ? sentBody : JSON.stringify({ ...buildQuoteInput(), kind: createAs }),
+        });
+        const data = await res.json();
+        if (res.status === 409 && data.conflict) {
+          editConflictRef.current = true;
+          setEditConflict({ updatedAt: data.conflict.updatedAt });
+          return false;
+        }
+        if (!res.ok) {
+          setQuoteError(data.error || "Failed to save quote");
+          return false;
+        }
+        const record = data.record as QuoteRecord;
+        lastSavedBodyRef.current = sentBody;
+        expectedUpdatedAtRef.current = record.contentUpdatedAt;
+        editConflictRef.current = false;
+        setEditConflict(null);
+        setActiveRecord(record);
+        setQuote(record.computed);
+        // Another save is waiting (something changed, or "Save changes" was
+        // pressed, while this one was on its way): not done yet, so don't
+        // say "updated" until that one lands.
+        saveMessageOwedRef.current = !!saveQueuedRef.current;
+        if (!saveQueuedRef.current) {
+          setSaveMessage(
+            (isUpdate ? "Quote updated." : record.status === "invoice" ? "Invoice saved." : "Quote saved.") +
+              (data.persisted === false ? " No durable storage connected yet — see the list below." : "")
+          );
+        }
+        onSaved?.(record);
+        return true;
+      } catch {
+        setQuoteError("Failed to save quote — check your connection and try again.");
+        return false;
+      } finally {
+        saveInFlightRef.current = false;
+        savePromiseRef.current = null;
+        const queued = saveQueuedRef.current;
+        saveQueuedRef.current = null;
+        if (queued) {
+          // Keeps showing "Saving…" until the follow-up save is done.
+          setTimeout(() => saveQuoteRef.current(queued === "force" ? { force: true } : undefined), 0);
+        } else {
+          setSaving(false);
+        }
       }
-      const sentBody = JSON.stringify(buildQuoteInput());
-      const res = await fetch(isUpdate ? `/api/admin/quotes/${activeRecord!.id}` : "/api/admin/quotes", {
-        method: isUpdate ? "PUT" : "POST",
-        headers,
-        body: isUpdate ? sentBody : JSON.stringify({ ...buildQuoteInput(), kind: createAs }),
-      });
-      const data = await res.json();
-      if (res.status === 409 && data.conflict) {
-        setEditConflict({ updatedAt: data.conflict.updatedAt });
-        return;
-      }
-      if (!res.ok) {
-        setQuoteError(data.error || "Failed to save quote");
-        return;
-      }
-      const record = data.record as QuoteRecord;
-      lastSavedBodyRef.current = sentBody;
-      setEditConflict(null);
-      setActiveRecord(record);
-      setQuote(record.computed);
-      setSaveMessage(
-        (isUpdate ? "Quote updated." : record.status === "invoice" ? "Invoice saved." : "Quote saved.") +
-          (data.persisted === false ? " No durable storage connected yet — see the list below." : "")
-      );
-      onSaved?.(record);
-    } catch {
-      setQuoteError("Failed to save quote — check your connection and try again.");
-    } finally {
-      setSaving(false);
-      saveInFlightRef.current = false;
-      const queued = saveQueuedRef.current;
-      saveQueuedRef.current = null;
-      if (queued) setTimeout(() => saveQuoteRef.current(queued === "force" ? { force: true } : undefined), 0);
-    }
+    })();
+    savePromiseRef.current = run;
+    return run;
   }
+
+  // Before anything that reads the SAVED record on the server (a PDF, Send
+  // to customer, Convert, Create a copy): wait for a save that's on its way
+  // and send any edit that hasn't been saved yet — otherwise the PDF or
+  // email shows the previous version (e.g. the old customer notes). False
+  // when the changes could not be saved.
+  async function ensureSaved(): Promise<boolean> {
+    if (mode !== "full" || !activeRecord) return true;
+    for (let i = 0; i < 5; i++) {
+      if (savePromiseRef.current) {
+        await savePromiseRef.current;
+        // Let a queued follow-up save start before looking again.
+        await new Promise((r) => setTimeout(r, 30));
+        continue;
+      }
+      if (editConflictRef.current) return false;
+      if (currentBodyRef.current === lastSavedBodyRef.current) return true;
+      autosavePendingRef.current = false;
+      const ok = await saveQuoteRef.current();
+      if (!ok) return false;
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    return !savePromiseRef.current && currentBodyRef.current === lastSavedBodyRef.current;
+  }
+  const NOT_SAVED_MESSAGE = "Your latest changes could not be saved, so this was not done. Press Save changes and try again.";
 
   // Creates (or, if this quote was already converted before, just opens)
   // the linked invoice — a brand-new, separate record (see
@@ -2416,6 +2500,10 @@ export default function AdminQuoteBuilder({
     setConverting(true);
     setQuoteError(null);
     try {
+      if (!(await ensureSaved())) {
+        setQuoteError(NOT_SAVED_MESSAGE);
+        return;
+      }
       const res = await fetch(`/api/admin/quotes/${activeRecord.id}/convert`, { method: "POST" });
       const data = await res.json();
       if (!res.ok) {
@@ -2442,6 +2530,10 @@ export default function AdminQuoteBuilder({
     setDuplicating(true);
     setQuoteError(null);
     try {
+      if (!(await ensureSaved())) {
+        setQuoteError(NOT_SAVED_MESSAGE);
+        return;
+      }
       const res = await fetch(`/api/admin/quotes/${activeRecord.id}/duplicate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -2580,14 +2672,16 @@ export default function AdminQuoteBuilder({
         {mode === "full" && (
           <div className="flex items-center gap-2 flex-wrap pt-2.5 border-t border-admin-ink/10">
             <button
-              onClick={() => saveQuote()}
-              disabled={saving}
+              onClick={() => saveQuote({ manual: true })}
               className="text-xs px-3 py-1.5 rounded-xl bg-admin-accent text-admin-accent-ink font-semibold hover:bg-admin-accent/90 disabled:opacity-40"
             >
               {saving ? "Saving…" : "Save changes"}
             </button>
             <button
-              onClick={() => setSendModalOpen(true)}
+              onClick={async () => {
+                if (await ensureSaved()) setSendModalOpen(true);
+                else setQuoteError(NOT_SAVED_MESSAGE);
+              }}
               className="text-xs px-3 py-1.5 rounded-xl bg-admin-ink/10 text-admin-ink hover:bg-admin-ink/15"
             >
               Send to customer
