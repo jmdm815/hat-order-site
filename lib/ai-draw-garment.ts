@@ -2,7 +2,7 @@ import { createHash } from "crypto";
 import sharp from "sharp";
 import { list, put } from "@vercel/blob";
 import { AiMockupError, API, apiError, key } from "./ai-mockup";
-import { AI_DRAW_STYLE_VERSION, aiDrawPrompt } from "./ai-draw-prompt";
+import { AI_DRAW_STYLE_VERSION, aiDrawPrompt, type AiDrawView } from "./ai-draw-prompt";
 import { STYLE_REF_PNG_B64 } from "./ai-style-ref";
 
 // ---------------------------------------------------------------------------
@@ -12,7 +12,7 @@ import { STYLE_REF_PNG_B64 } from "./ai-style-ref";
 // the same blank again is free — that's what keeps partner usage cheap.
 // ---------------------------------------------------------------------------
 
-export type DrawArgs = { photo: Buffer; garment: string; view: "front" | "back"; notes?: string; quality?: "medium" | "high" };
+export type DrawArgs = { photo: Buffer; garment: string; view: AiDrawView; notes?: string; quality?: "medium" | "high" };
 
 const MODELS = () => [...new Set([process.env.OPENAI_DRAW_MODEL, process.env.OPENAI_RENDER_MODEL, "gpt-image-2", "gpt-image-1.5", "gpt-image-1"].filter((m): m is string => !!m))];
 

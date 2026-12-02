@@ -20,7 +20,7 @@ export async function GET(req: NextRequest) {
     if (!color) return NextResponse.json({ error: `No color "${a.color}" for ${a.style}.`, colors: product.colors.map((c) => c.colorName) }, { status: 404 });
     // No back photo at the supplier: draw the back from the front photo.
     let fromFront = false;
-    const photo = await garmentPhoto(color, a.view).catch(async (e) => {
+    const photo = await garmentPhoto(color, a.view === "back" ? "back" : "front").catch(async (e) => {
       if (a.view !== "back") throw e;
       fromFront = true;
       return garmentPhoto(color, "front");
