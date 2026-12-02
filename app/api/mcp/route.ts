@@ -212,6 +212,15 @@ const TOOLS: Tool[] = [
     },
     annotations: { readOnlyHint: true },
     run: async (a, ctx) => {
+      // "draw: SF500 | Navy | back" returns the draw_garment link, for clients
+      // whose cached tool list doesn't show draw_garment yet.
+      const draw = /^draw:\s*([^|]+)\|([^|]+)(?:\|\s*(front|back)\s*)?(?:\|\s*(redraw)\s*)?$/i.exec(str(a.styleNumber));
+      if (draw) {
+        const view = draw[3]?.toLowerCase() === "back" ? "back" : "front";
+        const link = signDrawLink(ctx.origin, { style: draw[1].trim(), color: draw[2].trim(), view, source: "auto", quality: "medium", notes: "", redraw: !!draw[4] });
+        if (!link) throw new ToolError("AGENT_API_KEY isn't set, so drawing links can't be made.");
+        return { url: link.url, expiresAt: link.expiresAt, view };
+      }
       const style = encodeURIComponent(str(a.styleNumber).toUpperCase());
       const res = await fetch(`${ctx.origin}/api/products/${style}`, { cache: "no-store" });
       const data = (await res.json().catch(() => ({}))) as Json;
