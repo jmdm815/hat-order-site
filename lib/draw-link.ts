@@ -7,7 +7,7 @@ import { createHmac, timingSafeEqual } from "crypto";
 // key derived from AGENT_API_KEY; nothing else is unlocked.
 
 export const DRAW_LINK_TTL_MS = 15 * 60 * 1000;
-export type DrawLinkArgs = { style: string; color: string; view: "front" | "back"; source: string; quality: "medium" | "high"; notes: string; redraw: boolean };
+export type DrawLinkArgs = { style: string; color: string; view: "front" | "back" | "left" | "right"; source: string; quality: "medium" | "high"; notes: string; redraw: boolean };
 
 function key(): string | null {
   const k = process.env.AGENT_API_KEY;
@@ -33,7 +33,7 @@ export function verifyDrawLink(sp: URLSearchParams): DrawLinkArgs | null {
   const a: DrawLinkArgs = {
     style: sp.get("style") ?? "",
     color: sp.get("color") ?? "",
-    view: sp.get("view") === "back" ? "back" : "front",
+    view: (["back", "left", "right"].includes(sp.get("view") ?? "") ? sp.get("view") : "front") as DrawLinkArgs["view"],
     source: sp.get("source") ?? "auto",
     quality: sp.get("quality") === "high" ? "high" : "medium",
     notes: sp.get("notes") ?? "",
