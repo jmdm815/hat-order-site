@@ -181,10 +181,21 @@ setInterval(async () => {
   if (w) target = w;
 }, 3000);
 
+// A drag in progress: where the button is held down. If the phone goes away
+// mid-drag, let go so the Mac isn't left with the mouse button stuck.
+let held = null;
+function releaseHeld() {
+  if (!held) return;
+  if (bridge && bridge.stdin.writable) bridge.stdin.write(JSON.stringify({ op: 'up', x: held.x, y: held.y }) + '\n');
+  held = null;
+}
+setInterval(() => { if (held && (Date.now() - held.at > 12000 || !state.session || state.session.state !== 'live')) releaseHeld(); }, 1000);
+
 function onInput(raw) {
   if (!state.session || state.session.state !== 'live') return;
   let m;
   try { m = JSON.parse(raw); } catch (e) { return; }
+  if (held) held.at = Date.now(); // any message, pings included, means the phone is still there
   const b = target ? { x: target.x, y: target.y, width: target.w, height: target.h } : screen.getPrimaryDisplay().bounds;
   const x = () => b.x + clamp01(m.x) * b.width;
   const y = () => b.y + clamp01(m.y) * b.height;
@@ -197,7 +208,11 @@ function onInput(raw) {
     case 'key':
       if (KEYS.has(m.k)) cmd = { op: 'key', k: m.k, mods: Array.isArray(m.mods) ? m.mods.filter((x) => MODS.has(x)) : [] };
       break;
-    case 'bye': rtcWin.webContents.send('hangup'); return;
+    // Click and drag: button down, moves with the button held, button up.
+    case 'down': cmd = { op: 'down', x: x(), y: y() }; held = { x: cmd.x, y: cmd.y, at: Date.now() }; break;
+    case 'drag': if (held) { cmd = { op: 'drag', x: x(), y: y() }; held = { x: cmd.x, y: cmd.y, at: Date.now() }; } break;
+    case 'up': if (held) { cmd = { op: 'up', x: x(), y: y() }; held = null; } break;
+    case 'bye': releaseHeld(); rtcWin.webContents.send('hangup'); return;
     case 'windows': listWindows().catch(() => toPhone({ re: 'wins-done', current: null })); return;
     case 'pick': pickWindow(m.id === null || m.id === undefined ? null : Number(m.id)).catch(() => {}); return;
     default: return; // pings and anything unknown

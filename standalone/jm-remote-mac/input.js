@@ -65,6 +65,14 @@ function handle(c) {
     mouse(5, c.x, c.y, 0);
     mouse(right ? 3 : 1, c.x, c.y, right ? 1 : 0, c.n);
     mouse(right ? 4 : 2, c.x, c.y, right ? 1 : 0, c.n);
+  } else if (c.op === 'down') {
+    mouse(5, c.x, c.y, 0);
+    mouse(1, c.x, c.y, 0, 1);
+  } else if (c.op === 'drag') {
+    mouse(6, c.x, c.y, 0, 1); // left mouse dragged
+  } else if (c.op === 'up') {
+    mouse(6, c.x, c.y, 0, 1);
+    mouse(2, c.x, c.y, 0, 1);
   } else if (c.op === 'scroll') {
     mouse(5, c.x, c.y, 0);
     post($.CGEventCreateScrollWheelEvent2(null, 0, 1, c.dy, 0, 0)); // pixel units

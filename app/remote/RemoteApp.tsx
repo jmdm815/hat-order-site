@@ -10,6 +10,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 // two; video and taps go straight between phone and Mac.
 //
 // Taps: tap = click, double tap = double-click, press and hold = right-click.
+// Drag: tap Drag then slide, or (trackpad mode) double-tap and slide on the second tap.
 // Drag the edge strip to scroll the Mac. Pinch-free zoom with − / +.
 // ---------------------------------------------------------------------------
 
@@ -169,6 +170,9 @@ function Pair({ onDone, onCancel }: { onDone: () => void; onCancel?: () => void 
 type InputMsg =
   | { t: "move"; x: number; y: number }
   | { t: "click"; x: number; y: number; b: "left" | "right"; n: 1 | 2 }
+  | { t: "down"; x: number; y: number }
+  | { t: "drag"; x: number; y: number }
+  | { t: "up"; x: number; y: number }
   | { t: "scroll"; x: number; y: number; dy: number }
   | { t: "type"; text: string }
   | { t: "key"; k: string; mods?: string[] }
@@ -185,6 +189,8 @@ function Viewer({ iceServers: initialIce, screen, onClose }: { iceServers: RTCIc
   const [attempt, setAttempt] = useState(0);
   const retries = useRef(0);
   const [mode, setMode] = useState<"trackpad" | "touch">("trackpad");
+  const [dragArmed, setDragArmed] = useState(false); // the Drag button: the next touch holds the mouse button down
+  const held = useRef(false); // the Mac's mouse button is down right now
   const cursor = useRef({ x: 0.5, y: 0.5 });
   const [cursorPos, setCursorPos] = useState({ x: 0.5, y: 0.5 });
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -322,7 +328,7 @@ function Viewer({ iceServers: initialIce, screen, onClose }: { iceServers: RTCIc
   const videoH = Math.round(videoW / aspect);
 
   // ---- taps → clicks
-  const press = useRef<{ x: number; y: number; t: number; timer: ReturnType<typeof setTimeout> | null; moved: boolean; long: boolean } | null>(null);
+  const press = useRef<{ x: number; y: number; t: number; timer: ReturnType<typeof setTimeout> | null; moved: boolean; long: boolean; second: boolean } | null>(null);
   const lastTap = useRef<{ t: number; x: number; y: number } | null>(null);
 
   const norm = (clientX: number, clientY: number) => {
@@ -347,9 +353,21 @@ function Viewer({ iceServers: initialIce, screen, onClose }: { iceServers: RTCIc
   function onPointerDown(e: React.PointerEvent) {
     if (phase !== "live" || !e.isPrimary) return;
     const { clientX, clientY } = e;
-    if (mode === "trackpad") {
+    const prevTap = lastTap.current;
+    // Second tap of a double tap in trackpad mode: sliding from here drags.
+    const second = mode === "trackpad" && !!prevTap && Date.now() - prevTap.t < 350 && Math.hypot(clientX - prevTap.x, clientY - prevTap.y) < 30;
+    if (mode === "trackpad" || dragArmed) {
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
       drag.current = { x: clientX, y: clientY, t: Date.now(), sent: 0 };
+    }
+    if (dragArmed) {
+      const p = where(clientX, clientY);
+      if (mode === "touch") { cursor.current = { ...p }; setCursorPos(p); }
+      send({ t: "down", ...p });
+      held.current = true;
+      navigator.vibrate?.(10);
+      press.current = { x: clientX, y: clientY, t: Date.now(), timer: null, moved: false, long: false, second: false };
+      return;
     }
     const timer = setTimeout(() => {
       if (!press.current || press.current.moved) return;
@@ -359,13 +377,28 @@ function Viewer({ iceServers: initialIce, screen, onClose }: { iceServers: RTCIc
       navigator.vibrate?.(15);
       flash("Right-click");
     }, 550);
-    press.current = { x: clientX, y: clientY, t: Date.now(), timer, moved: false, long: false };
+    press.current = { x: clientX, y: clientY, t: Date.now(), timer, moved: false, long: false, second };
   }
   function onPointerMove(e: React.PointerEvent) {
     const p = press.current;
     if (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) > (mode === "trackpad" ? 6 : 10)) p.moved = true;
     const d = drag.current;
-    if (mode !== "trackpad" || !d || !videoRef.current || !p?.moved) return;
+    if (!d || !videoRef.current || !p?.moved) return;
+    if (mode === "touch") {
+      // Touch mode drag: the Mac pointer follows the finger.
+      if (!held.current) return;
+      const pos = norm(e.clientX, e.clientY);
+      cursor.current = { ...pos }; setCursorPos(pos); lastPos.current = { ...pos };
+      if (Date.now() - d.sent > 20) { send({ t: "drag", ...pos }); d.sent = Date.now(); }
+      return;
+    }
+    if (p.second && !held.current && !p.long) {
+      // Double tap then slide: hold the button down where the pointer is.
+      if (p.timer) { clearTimeout(p.timer); p.timer = null; }
+      send({ t: "down", ...cursor.current });
+      held.current = true;
+      navigator.vibrate?.(10);
+    }
     const now = Date.now();
     const dx = e.clientX - d.x, dy = e.clientY - d.y;
     const speed = Math.hypot(dx, dy) / Math.max(1, now - d.t); // px per ms
@@ -378,11 +411,21 @@ function Viewer({ iceServers: initialIce, screen, onClose }: { iceServers: RTCIc
     setCursorPos({ ...c });
     lastPos.current = { ...c };
     keepCursorInView(c);
-    if (now - d.sent > 20) { send({ t: "move", ...c }); d.sent = now; }
+    if (now - d.sent > 20) { send({ t: held.current ? "drag" : "move", ...c }); d.sent = now; }
   }
   function endPress(e: React.PointerEvent, cancelled: boolean) {
     const p = press.current;
     press.current = null;
+    if (held.current) {
+      // Let go of the Mac's mouse button where the pointer ended up.
+      held.current = false;
+      drag.current = null;
+      if (p?.timer) clearTimeout(p.timer);
+      send({ t: "up", ...cursor.current });
+      setDragArmed(false);
+      lastTap.current = null;
+      return;
+    }
     if (drag.current) { if (p?.moved) send({ t: "move", ...cursor.current }); drag.current = null; }
     if (!p) return;
     if (p.timer) clearTimeout(p.timer);
@@ -449,6 +492,9 @@ function Viewer({ iceServers: initialIce, screen, onClose }: { iceServers: RTCIc
         <button className="ibtn mode" aria-label={mode === "trackpad" ? "Trackpad mode: drag to move the pointer. Switch to touch mode" : "Touch mode: tap where you want to click. Switch to trackpad mode"} onClick={() => setMode((m) => (m === "trackpad" ? "touch" : "trackpad"))}>
           {mode === "trackpad" ? "Trackpad" : "Touch"}
         </button>
+        <button className={`ibtn mode ${dragArmed ? "on" : ""}`} aria-label="Drag: your next touch holds the mouse button down so you can click and drag" aria-pressed={dragArmed} onClick={() => { setDragArmed((v) => { if (!v) flash(mode === "trackpad" ? "Slide to drag, lift to drop" : "Touch and slide to drag, lift to drop"); return !v; }); }} disabled={phase !== "live"}>
+          Drag
+        </button>
         <button className={`ibtn ${showWins ? "on" : ""}`} aria-label="Windows: pick one window or the whole screen" aria-pressed={showWins} onClick={openWins} disabled={phase !== "live"}>
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="4" width="8" height="7" rx="1.5" /><rect x="13" y="4" width="8" height="7" rx="1.5" /><rect x="3" y="13" width="8" height="7" rx="1.5" /><rect x="13" y="13" width="8" height="7" rx="1.5" /></svg>
         </button>
@@ -477,9 +523,9 @@ function Viewer({ iceServers: initialIce, screen, onClose }: { iceServers: RTCIc
           onPointerUp={(e) => endPress(e, false)}
           onPointerCancel={(e) => endPress(e, true)}
           onContextMenu={(e) => e.preventDefault()}
-          style={{ width: videoW, height: videoH, touchAction: mode === "trackpad" ? "none" : undefined }}
+          style={{ width: videoW, height: videoH, touchAction: mode === "trackpad" || dragArmed ? "none" : undefined }}
         />
-        {phase === "live" && mode === "trackpad" && (
+        {phase === "live" && (mode === "trackpad" || dragArmed) && (
           <span className="cursor-ring" aria-hidden="true" style={{ left: cursorPos.x * videoW, top: cursorPos.y * videoH }} />
         )}
         </div>
