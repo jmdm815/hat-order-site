@@ -3,7 +3,7 @@ import { verifyConnectorKey } from "@/lib/connector-key-store";
 import { signPdfLink, type PdfMode } from "@/lib/pdf-link";
 import { signDrawLink } from "@/lib/draw-link";
 import { getSanmarInventory } from "@/lib/sanmar-services";
-import { addToShoppingBox, readShoppingBox, type BoxItem } from "@/lib/sanmar-web";
+import { addToShoppingBox, readShoppingBox, removeFromShoppingBox, type BoxItem } from "@/lib/sanmar-web";
 
 // ---------------------------------------------------------------------------
 // JM Admin connector (MCP over Streamable HTTP, stateless JSON responses)
@@ -67,6 +67,16 @@ async function sanmarAddToBox(raw: unknown, dryRun: boolean) {
   };
   const result = await addToShoppingBox(items, warehouseFor, { dryRun });
   return { ...result, dryRun, checkedOut: false };
+}
+
+// Removes only the lines named by id (ids come from the box reading). Uses the
+// same quantity-0 update as the sanmar.com remove button, never /cart/remove.
+async function sanmarRemoveFromBox(raw: unknown) {
+  const ids = (Array.isArray(raw) ? raw : []).map((x) => str(x).trim()).filter(Boolean);
+  if (!ids.length) throw new ToolError("Give the ids of the lines to remove (from the shopping box reading).");
+  if (ids.length > 40) throw new ToolError("At most 40 lines per call.");
+  const r = await removeFromShoppingBox(ids);
+  return { removed: r.removed, notFound: r.notFound, failed: r.failed, box: r.box, checkedOut: false };
 }
 
 const SERVER_INFO = { name: "jm-admin", title: "JM Admin", version: "1.0.0" };
@@ -285,6 +295,12 @@ const TOOLS: Tool[] = [
         try { list = JSON.parse(addReq[2]); } catch { throw new ToolError("The item list isn't valid JSON."); }
         return sanmarAddToBox(list, !!addReq[1]);
       }
+      const rmReq = /^sanmar-remove:\s*(\[[\s\S]*\])\s*$/i.exec(raw);
+      if (rmReq) {
+        let list: unknown;
+        try { list = JSON.parse(rmReq[1]); } catch { throw new ToolError("The id list isn't valid JSON."); }
+        return sanmarRemoveFromBox(list);
+      }
       const style = encodeURIComponent(str(a.styleNumber).toUpperCase());
       const res = await fetch(`${ctx.origin}/api/products/${style}`, { cache: "no-store" });
       const data = (await res.json().catch(() => ({}))) as Json;
@@ -466,6 +482,15 @@ const TOOLS: Tool[] = [
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     run: async (a) => sanmarAddToBox(a.items, a.dryRun === true),
+  },
+  {
+    name: "sanmar_remove_from_box",
+    title: "Remove lines from the SanMar shopping box",
+    description:
+      "Removes specific lines from the sanmar.com shopping box by id (ids from sanmar_box). Only the named lines; it never empties the box and never checks out. Only call it when Jhairson asks to remove those items.",
+    inputSchema: { type: "object", properties: { ids: { type: "array", items: { type: "string" } } }, required: ["ids"] },
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+    run: async (a) => sanmarRemoveFromBox(a.ids),
   },
   {
     name: "preview_quote",
