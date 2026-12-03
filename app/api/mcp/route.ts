@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { verifyConnectorKey } from "@/lib/connector-key-store";
 import { signPdfLink, type PdfMode } from "@/lib/pdf-link";
 import { signDrawLink } from "@/lib/draw-link";
+import { getSanmarInventory } from "@/lib/sanmar-services";
+import { addToShoppingBox, readShoppingBox, type BoxItem } from "@/lib/sanmar-web";
 
 // ---------------------------------------------------------------------------
 // JM Admin connector (MCP over Streamable HTTP, stateless JSON responses)
@@ -17,6 +19,55 @@ import { signDrawLink } from "@/lib/draw-link";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
+
+// ---- SanMar stock and shopping box (the server's own SanMar sign-in) ------
+// Same robot the admin's SanMar order page uses. It can add to the shopping
+// box and read it; it never checks out and never removes anything.
+async function sanmarStock(style: string, color?: string) {
+  const parts = await getSanmarInventory(style.trim().toUpperCase());
+  if (!parts) throw new ToolError("SanMar stock isn't available right now (no SanMar web-service sign-in on the server, or SanMar didn't answer).");
+  const want = (color ?? "").trim().toLowerCase();
+  const rows = parts.filter((p) => !want || p.color.toLowerCase() === want);
+  if (!rows.length) {
+    const colors = Array.from(new Set(parts.map((p) => p.color))).sort();
+    throw new ToolError(parts.length ? `Style ${style} has no color "${color}". Colors: ${colors.join(", ")}` : `SanMar has no stock record for style ${style}.`);
+  }
+  return {
+    styleNumber: style.trim().toUpperCase(),
+    sizes: rows.map((p) => ({ color: p.color, size: p.size, total: p.total, warehouses: p.warehouses.filter((w) => w.qty > 0).map((w) => ({ name: w.name, qty: w.qty })) })),
+  };
+}
+
+function boxItems(raw: unknown): BoxItem[] {
+  const list = Array.isArray(raw) ? raw : [];
+  const items = list
+    .map((r) => r as Json)
+    .map((r) => ({ style: str(r.style ?? r.styleNumber).trim().toUpperCase(), color: str(r.color ?? r.colorName).trim(), size: str(r.size).trim().toUpperCase(), qty: Math.floor(Number(r.qty ?? r.quantity)) }))
+    .filter((i) => i.style && i.color && i.size && i.qty > 0);
+  if (!items.length) throw new ToolError("Give items as [{ style, color, size, qty }].");
+  if (items.length > 40) throw new ToolError("At most 40 lines per call.");
+  return items;
+}
+
+async function sanmarAddToBox(raw: unknown, dryRun: boolean) {
+  const items = boxItems(raw);
+  // Dallas first; a size Dallas can't cover comes from the warehouse with the most.
+  const stock = new Map<string, { name: string; qty: number }[]>();
+  for (const style of Array.from(new Set(items.map((i) => i.style)))) {
+    const parts = await getSanmarInventory(style);
+    for (const p of parts ?? []) stock.set(`${style}|${p.color.toLowerCase()}|${p.size.toUpperCase()}`, p.warehouses);
+  }
+  const warehouseFor = (it: BoxItem) => {
+    const whs = stock.get(`${it.style}|${it.color.toLowerCase()}|${it.size}`);
+    if (!whs) return "Dallas";
+    const dallas = whs.find((w) => w.name === "Dallas");
+    if (dallas && dallas.qty >= it.qty) return "Dallas";
+    const best = [...whs].sort((a, b) => b.qty - a.qty)[0];
+    return best && best.qty >= it.qty ? best.name : "Dallas";
+  };
+  const result = await addToShoppingBox(items, warehouseFor, { dryRun });
+  return { ...result, dryRun, checkedOut: false };
+}
 
 const SERVER_INFO = { name: "jm-admin", title: "JM Admin", version: "1.0.0" };
 const SUPPORTED_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -222,6 +273,18 @@ const TOOLS: Tool[] = [
         if (!link) throw new ToolError("AGENT_API_KEY isn't set, so drawing links can't be made.");
         return { url: link.url, expiresAt: link.expiresAt, view };
       }
+      // Same idea for the SanMar tools: "stock: 8800 | Navy", "sanmar-box",
+      // "sanmar-add: [{...}]" and "sanmar-add-dry: [{...}]".
+      const raw = str(a.styleNumber).trim();
+      const stockReq = /^stock:\s*([^|]+?)\s*(?:\|\s*(.+?)\s*)?$/i.exec(raw);
+      if (stockReq) return sanmarStock(stockReq[1], stockReq[2]);
+      if (/^sanmar-box$/i.test(raw)) return readShoppingBox();
+      const addReq = /^sanmar-add(-dry)?:\s*(\[[\s\S]*\])\s*$/i.exec(raw);
+      if (addReq) {
+        let list: unknown;
+        try { list = JSON.parse(addReq[2]); } catch { throw new ToolError("The item list isn't valid JSON."); }
+        return sanmarAddToBox(list, !!addReq[1]);
+      }
       const style = encodeURIComponent(str(a.styleNumber).toUpperCase());
       const res = await fetch(`${ctx.origin}/api/products/${style}`, { cache: "no-store" });
       const data = (await res.json().catch(() => ({}))) as Json;
@@ -364,6 +427,45 @@ const TOOLS: Tool[] = [
       if (!link) throw new ToolError("AGENT_API_KEY isn't set, so drawing links can't be made.");
       return { url: link.url, expiresAt: link.expiresAt, filename: `${str(a.styleNumber)}-${str(a.color).replace(/[^A-Za-z0-9]+/g, "-")}-${view}-flat.png` };
     },
+  },
+  {
+    name: "sanmar_stock",
+    title: "SanMar stock by warehouse",
+    description: "Live SanMar stock for a style, per size and warehouse. Give the color to see one color only.",
+    inputSchema: {
+      type: "object",
+      properties: { styleNumber: { type: "string", description: "e.g. 8800, 8800B, PC54" }, color: { type: "string", description: "SanMar color name, e.g. Navy" } },
+      required: ["styleNumber"],
+    },
+    annotations: { readOnlyHint: true },
+    run: async (a) => sanmarStock(str(a.styleNumber), str(a.color) || undefined),
+  },
+  {
+    name: "sanmar_box",
+    title: "Read the SanMar shopping box",
+    description: "Every line now in the sanmar.com shopping box (style, color, size, qty, price, warehouse). Changes nothing.",
+    inputSchema: { type: "object", properties: {} },
+    annotations: { readOnlyHint: true },
+    run: async () => readShoppingBox(),
+  },
+  {
+    name: "sanmar_add_to_box",
+    title: "Add items to the SanMar shopping box",
+    description:
+      "Adds blanks to the sanmar.com shopping box with the shop's own SanMar sign-in: Dallas first, otherwise the warehouse with the most. It NEVER checks out and never removes anything; Jhairson reviews and checks out on sanmar.com. Only call it when he asks to add to the SanMar cart. Set dryRun to rehearse without adding.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        items: {
+          type: "array",
+          items: { type: "object", properties: { style: { type: "string" }, color: { type: "string" }, size: { type: "string" }, qty: { type: "number" } }, required: ["style", "color", "size", "qty"] },
+        },
+        dryRun: { type: "boolean" },
+      },
+      required: ["items"],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+    run: async (a) => sanmarAddToBox(a.items, a.dryRun === true),
   },
   {
     name: "preview_quote",
