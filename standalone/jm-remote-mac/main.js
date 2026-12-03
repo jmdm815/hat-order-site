@@ -220,7 +220,9 @@ function showStatus() {
 function restart() {
   quitting = true;
   if (bridge) bridge.kill();
-  app.relaunch();
+  // Started by launchd (KeepAlive): just exit and launchd starts it again.
+  // Relaunching here as well made two copies fight, and the window kept popping up.
+  if (process.env.XPC_SERVICE_NAME !== 'com.jmmedia.remote') app.relaunch();
   app.exit(0);
 }
 
@@ -288,7 +290,9 @@ ipcMain.handle('open-settings', async (_e, pane) => {
 ipcMain.handle('disconnect', () => rtcWin.webContents.send('hangup'));
 
 // ---------------------------------------------------------------- start
-app.on('second-instance', showStatus);
+// A second copy starting (launchd retrying, or a stray relaunch) must NOT pull the
+// window in front of whatever the person is doing. The menu bar icon opens it.
+app.on('second-instance', () => {});
 app.on('window-all-closed', (e) => e.preventDefault()); // keep running in the menu bar
 app.on('before-quit', () => { quitting = true; if (bridge) bridge.kill(); });
 
@@ -324,7 +328,10 @@ app.whenReady().then(() => {
 
   buildTray();
   startBridge();
-  showStatus();
+  // Stay in the menu bar on start. Only open the window when something needs
+  // attention (not set up, or a permission is missing).
+  const p0 = permissions();
+  if (!SERVER || !TOKEN || p0.screen !== 'granted' || !p0.accessibility) showStatus();
   pushState({});
   pollLoop();
   setInterval(() => pushState({}), 15000); // refresh permission status
