@@ -54,7 +54,7 @@ export default function AdminQuotesTab({ kind }: Props) {
       {kind === "potential" && !showDeleted && (
         <p className="mb-3 text-xs text-admin-ink/70">
           Drafts started automatically (from emails, transfer orders, calls). Open one to review or edit it, then
-          click <b>Make it a quote</b> to move it to your Quotes list.
+          click <b>Create order</b> to turn it into an order (it moves to Orders with its quote and invoice).
         </p>
       )}
       {showDeleted ? (

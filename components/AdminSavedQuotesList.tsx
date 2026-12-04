@@ -146,28 +146,35 @@ export default function AdminSavedQuotesList({ view, refreshToken, onEdit }: Pro
   // Converts a quote into a (new, linked) invoice, or reuses the existing
   // one if this quote was already converted before — either way, jumps the
   // admin straight to that invoice's page, same as clicking Edit on it.
-  // Potential Quotes: accept a draft into the Quotes list (gets a QT number).
-  async function handlePromote(ids: string[]) {
+  // Potential Quotes: accept a draft as an order. It leaves this list, gets its
+  // QT number (and matching INV number) and shows up in the Orders section.
+  async function handleCreateOrder(ids: string[]) {
     setError(null);
     setBulkBusy(true);
     const failed: string[] = [];
+    const made: string[] = [];
     for (const id of ids) {
       try {
-        const res = await fetch(`/api/admin/quotes/${id}/potential`, {
+        const res = await fetch(`/api/admin/quotes/${id}/to-order`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ potential: false }),
+          body: JSON.stringify({}),
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error);
         setRecords((prev) => prev.filter((r) => r.id !== id));
-        setLinkMessage(`Moved to Quotes as ${data.record.quoteNumber}.`);
+        made.push(`#${data.record.order?.number ?? ""}`);
       } catch {
         failed.push(id);
       }
     }
+    if (made.length) {
+      setLinkMessage(
+        made.length === 1 ? `Created order ${made[0]}. It's in Orders now.` : `Created orders ${made.join(", ")}. They're in Orders now.`
+      );
+    }
     setSelected(new Set(failed));
-    if (failed.length) setError(`Couldn't move ${failed.length} to Quotes.`);
+    if (failed.length) setError(`Couldn't create ${failed.length === 1 ? "the order" : `${failed.length} orders`}.`);
     setBulkBusy(false);
   }
 
@@ -419,7 +426,7 @@ export default function AdminSavedQuotesList({ view, refreshToken, onEdit }: Pro
       : archiveView === "archived"
         ? "Nothing archived yet."
         : view === "potential"
-        ? "No potential quotes. Drafts started from emails land here until you make them real quotes."
+        ? "No potential quotes. Drafts started from emails land here until you create an order from them."
         : view === "invoices"
         ? "No invoices yet — convert a quote, or create one directly above."
         : "No saved quotes yet — build one above and hit “Save quote.”";
@@ -482,10 +489,10 @@ export default function AdminSavedQuotesList({ view, refreshToken, onEdit }: Pro
                   <button
                     type="button"
                     disabled={bulkBusy}
-                    onClick={() => handlePromote(shownSelected.map((r) => r.id))}
+                    onClick={() => handleCreateOrder(shownSelected.map((r) => r.id))}
                     className="rounded-lg bg-admin-accent text-admin-accent-ink px-2.5 py-1 text-xs font-semibold hover:bg-admin-accent/90 disabled:opacity-50"
                   >
-                    Make quotes
+                    Create orders
                   </button>
                 )}
                 <button
@@ -589,13 +596,13 @@ export default function AdminSavedQuotesList({ view, refreshToken, onEdit }: Pro
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
-                              handlePromote([r.id]);
+                              handleCreateOrder([r.id]);
                             }}
                             disabled={bulkBusy}
                             className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-admin-accent text-admin-accent-ink hover:bg-admin-accent/90 disabled:opacity-50"
-                            title="Accept this draft — moves it to Quotes with a QT number"
+                            title="Accept this draft — it becomes an order (with its quote and invoice) in Orders"
                           >
-                            Make it a quote
+                            Create order
                           </button>
                         )}
                         {view !== "deleted" && r.status === "quote" && r.linkedInvoiceId && (

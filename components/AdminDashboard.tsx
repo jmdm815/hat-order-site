@@ -42,7 +42,7 @@ const DESCRIPTIONS: Record<TabId, string> = {
   settings: "Logo and site-wide design canvas settings.",
   "quick-quote": "Fast price check for a walk-in or phone call. Turn it into a real quote with one tap.",
   quotes: "Build, send and track quotes. Converting one creates a linked invoice.",
-  "potential-quotes": "Drafts started from emails and orders. Make one a real quote when it's ready.",
+  "potential-quotes": "Drafts started from emails and orders. Create an order from one when it's ready.",
   invoices: "Invoices, payments and balances.",
   jobs: "Orders in production.",
   tasks: "Your to-do list.",

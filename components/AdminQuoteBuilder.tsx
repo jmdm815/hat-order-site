@@ -2577,19 +2577,19 @@ export default function AdminQuoteBuilder({
               <button
                 type="button"
                 onClick={async () => {
-                  const res = await fetch(`/api/admin/quotes/${activeRecord.id}/potential`, {
+                  const res = await fetch(`/api/admin/quotes/${activeRecord.id}/to-order`, {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ potential: false }),
+                    body: JSON.stringify({}),
                   });
                   const data = await res.json().catch(() => null);
                   if (res.ok && data?.record) setActiveRecord(data.record);
-                  else alert(data?.error ?? "Couldn't move it to Quotes");
+                  else alert(data?.error ?? "Couldn't create the order");
                 }}
                 className="ml-2 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-admin-accent text-admin-accent-ink hover:bg-admin-accent/90"
-                title="Accept this draft — moves it to Quotes with a QT number"
+                title="Accept this draft — it becomes an order (with its quote and invoice) in Orders"
               >
-                Make it a quote
+                Create order
               </button>
             )}
             {activeRecord.status === "invoice" && activeRecord.invoiceStatus && !activeRecord.order && (
