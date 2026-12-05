@@ -207,6 +207,15 @@ function MoreSheet({ active, labels, onClose }: { active?: string; labels: Recor
 export default function AdminShell({ active, children }: { active?: string; children: React.ReactNode }) {
   const [open, setOpen] = useState(false);
   const [labels, setLabels] = useState<Record<string, string>>({});
+  const [sanmarProblems, setSanmarProblems] = useState<string[]>([]);
+
+  // SanMar pricing/bot status from the daily check (lib/sanmar-health.ts).
+  useEffect(() => {
+    fetch("/api/admin/sanmar-health")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { problems?: string[] } | null) => setSanmarProblems(d?.problems ?? []))
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     fetch("/api/admin/tabs")
@@ -308,7 +317,20 @@ export default function AdminShell({ active, children }: { active?: string; chil
             <span className="font-semibold text-[17px] text-admin-ink truncate">{title}</span>
           </div>
         </header>
-        <main className="admin-main flex-1 w-full max-w-6xl mx-auto px-4 sm:px-5 lg:px-8 pt-4 lg:py-8 pb-[calc(84px+env(safe-area-inset-bottom))] min-[600px]:pb-8">{children}</main>
+        <main className="admin-main flex-1 w-full max-w-6xl mx-auto px-4 sm:px-5 lg:px-8 pt-4 lg:py-8 pb-[calc(84px+env(safe-area-inset-bottom))] min-[600px]:pb-8">
+          {sanmarProblems.length > 0 && (
+            <div role="alert" className="mb-4 rounded-lg border border-red-500 bg-red-50 px-4 py-3 text-sm text-red-900">
+              <p className="m-0 font-semibold">SanMar pricing needs attention</p>
+              <ul className="mt-1 mb-0 pl-5 list-disc">
+                {sanmarProblems.map((p) => (
+                  <li key={p}>{p}</li>
+                ))}
+              </ul>
+              <p className="mt-1 mb-0 text-xs">Quotes keep using your saved SanMar account prices (up to 14 days old) until this is fixed. Never list price.</p>
+            </div>
+          )}
+          {children}
+        </main>
       </div>
 
       {/* Folded phone: bottom tab bar */}

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getProductByStyleNumber } from "@/lib/sanmar";
-import { getLiveSanmarPricing, livePriceResolver } from "@/lib/sanmar-pricing";
+import { getAccountPricing, livePriceResolver } from "@/lib/sanmar-pricing";
 import { getCustomProductByStyleNumber } from "@/lib/custom-products-store";
 import { getHiddenStyleNumbers } from "@/lib/catalog-selection";
 import { getGarmentMarkupSettings } from "@/lib/garment-markup-store";
@@ -46,11 +46,18 @@ export async function GET(
   // keeps the catalog price if the live call fails for any reason (missing
   // credentials, network error, unrecognized response) — see that module's
   // getLiveSanmarPricing() for why this never throws.
+  // Account price only: live, or the account price saved the last time
+  // SanMar answered (lib/sanmar-price-memory.ts). Catalog list price is used
+  // only when neither exists, and is reported as pricingSource "catalog".
   let livePricingApplied = false;
+  let pricingSource: "live" | "saved" | "catalog" | null = null;
+  let pricingFetchedAt: string | null = null;
   if (!customProduct) {
-    const liveRows = await getLiveSanmarPricing(product.styleNumber);
-    if (liveRows) {
-      const priceFor = livePriceResolver(liveRows, product.colors.map((c) => c.colorName));
+    const pricing = await getAccountPricing(product.styleNumber);
+    pricingSource = pricing?.source ?? "catalog";
+    pricingFetchedAt = pricing?.fetchedAt ?? null;
+    if (pricing) {
+      const priceFor = livePriceResolver(pricing.rows, product.colors.map((c) => c.colorName));
       const pricedColors = product.colors.map((c) => {
         if (!c.sizes) return c;
         const sizes = c.sizes.map((s) => {
@@ -144,5 +151,7 @@ export async function GET(
     decorations,
     liveDesignerEnabled,
     livePricingApplied,
+    pricingSource,
+    pricingFetchedAt,
   });
 }

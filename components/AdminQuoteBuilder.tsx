@@ -3775,6 +3775,26 @@ export default function AdminQuoteBuilder({
                           );
                         })()}
 
+                        {/* SanMar didn't answer just now, so this line is
+                            priced from the account price saved the last time
+                            it did (still the shop's real cost, not list). */}
+                        {(() => {
+                          const saved = (computedLine?.sizes ?? []).filter((s) => s.costSource === "saved");
+                          if (!saved.length) return null;
+                          const when = saved
+                            .map((s) => s.costSavedAt)
+                            .filter((d): d is string => Boolean(d))
+                            .sort()[0];
+                          return (
+                            <p className="mt-2 rounded-lg border border-amber-400 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                              <span className="font-semibold">Saved SanMar account price.</span> SanMar didn&apos;t answer
+                              just now, so this uses your account price saved{" "}
+                              {when ? new Date(when).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "recently"}.
+                              Re-save the quote later to recheck it live.
+                            </p>
+                          );
+                        })()}
+
                         {/* Per-size price grid — the merged-in "Preview"
                             table for this one line. */}
                         <div className="mt-2 overflow-x-auto">

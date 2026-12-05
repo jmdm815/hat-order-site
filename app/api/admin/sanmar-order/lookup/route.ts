@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isAdminAuthed } from "@/lib/admin-auth";
 import { getSanmarInventory } from "@/lib/sanmar-services";
-import { getLiveSanmarPricing, livePriceResolver } from "@/lib/sanmar-pricing";
+import { getAccountPricing, livePriceResolver } from "@/lib/sanmar-pricing";
 import { sizeRank } from "@/lib/sanmar-order-store";
 
 // GET /api/admin/sanmar-order/lookup?style=K540[&color=Black]
@@ -13,7 +13,8 @@ export async function GET(req: NextRequest) {
   if (!style) return NextResponse.json({ error: "style is required" }, { status: 400 });
   const color = req.nextUrl.searchParams.get("color")?.trim() || undefined;
 
-  const [parts, priceRows] = await Promise.all([getSanmarInventory(style), getLiveSanmarPricing(style)]);
+  const [parts, pricing] = await Promise.all([getSanmarInventory(style), getAccountPricing(style)]);
+  const priceRows = pricing?.rows ?? null;
   if (!parts) return NextResponse.json({ error: `Couldn't get ${style} from SanMar. Check the style number.` }, { status: 502 });
 
   const colors = Array.from(new Set(parts.map((p) => p.color))).sort((a, b) => a.localeCompare(b));
@@ -30,7 +31,7 @@ export async function GET(req: NextRequest) {
           return {
             size: p.size,
             cost: cost ?? null,
-            costSource: cost ? "live" : "unavailable",
+            costSource: cost ? pricing!.source : "unavailable",
             total: p.total,
             dallas,
             warehouses: [...p.warehouses].sort((a, b) => (a.name === "Dallas" ? -1 : b.name === "Dallas" ? 1 : b.qty - a.qty)),
@@ -38,5 +39,5 @@ export async function GET(req: NextRequest) {
         })
     : [];
 
-  return NextResponse.json({ style, colors, color: chosen ?? null, sizes, priced: Boolean(priceRows) });
+  return NextResponse.json({ style, colors, color: chosen ?? null, sizes, priced: Boolean(priceRows), pricingSource: pricing?.source ?? null, pricingFetchedAt: pricing?.fetchedAt ?? null });
 }

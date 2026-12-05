@@ -536,3 +536,36 @@ export async function sendShopOrderNotification(o: ShopOrderNotification): Promi
     console.error("sendShopOrderNotification: failed to send", err);
   }
 }
+
+// ---------------------------------------------------------------------------
+// SanMar health alert (lib/sanmar-health.ts), to the shop's own inbox only.
+// Sent at most once a day while SanMar pricing or the bot sign-in is broken.
+export async function sendSanmarHealthAlert(problems: string[]): Promise<void> {
+  if (!isEmailConfigured()) {
+    console.warn("sendSanmarHealthAlert: RESEND_API_KEY / ADMIN_NOTIFICATION_EMAIL not set, skipping email");
+    return;
+  }
+  const esc = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const subject = "SanMar pricing needs attention";
+  const text = [
+    "The daily SanMar check found a problem. Quotes keep using your saved account prices (up to 14 days old) until it's fixed.",
+    "",
+    ...problems.map((p) => `- ${p}`),
+    "",
+    "Details: Admin > SanMar Order (status at the top).",
+  ].join("\n");
+  const html = `<div style="font-family: Helvetica, Arial, sans-serif; color: #1a2332; max-width: 520px;">
+    <h2 style="margin: 0 0 8px;">SanMar pricing needs attention</h2>
+    <p style="margin: 0 0 12px;">The daily SanMar check found a problem. Quotes keep using your saved account prices (up to 14 days old) until it's fixed.</p>
+    <ul>${problems.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>
+    <p style="color: #666; font-size: 13px;">Details: Admin &gt; SanMar Order (status at the top).</p></div>`;
+  const resend = getResendClient();
+  const { error } = await resend.emails.send({
+    from: process.env.EMAIL_FROM ?? "JM Digital Media <onboarding@resend.dev>",
+    to: process.env.ADMIN_NOTIFICATION_EMAIL as string,
+    subject,
+    html,
+    text,
+  });
+  if (error) console.error("sendSanmarHealthAlert: Resend returned an error", error);
+}

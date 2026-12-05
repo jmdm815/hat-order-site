@@ -31,6 +31,9 @@
 // breaking the site.
 // ---------------------------------------------------------------------------
 
+import { ageDays, loadAccountPrices, saveAccountPrices, SAVED_PRICE_MAX_AGE_DAYS } from "./sanmar-price-memory";
+import { recordLiveFailure } from "./sanmar-health-store";
+
 const PRICING_ENDPOINT =
   process.env.SANMAR_PRICING_ENDPOINT ??
   "https://ws.sanmar.com:8080/SanMarWebService/SanMarPricingServicePort";
@@ -168,12 +171,40 @@ export async function getLiveSanmarPricing(
   style: string,
   color?: string
 ): Promise<SanmarLivePriceRow[] | null> {
-  // One retry: a transient SanMar hiccup must not leave a quote on catalog
-  // list price (the shop never quotes from list price — see price-check.ts).
-  const first = await fetchLiveSanmarPricing(style, color);
-  if (first) return first;
-  await new Promise((r) => setTimeout(r, 600));
-  return fetchLiveSanmarPricing(style, color);
+  // Three tries with backoff: a transient SanMar hiccup must not leave a
+  // quote without the account price (the shop never quotes from list price —
+  // see price-check.ts). Each success is saved as the last known good price.
+  for (const wait of [0, 700, 2000]) {
+    if (wait) await new Promise((r) => setTimeout(r, wait));
+    const rows = await fetchLiveSanmarPricing(style, color);
+    if (rows) {
+      if (!color) await saveAccountPrices(style, rows);
+      return rows;
+    }
+  }
+  if (haveCredentials()) await recordLiveFailure(style.trim().toUpperCase()).catch(() => {});
+  return null;
+}
+
+export type AccountPricing = {
+  rows: SanmarLivePriceRow[];
+  // "live" = SanMar answered just now; "saved" = SanMar didn't answer, so
+  // this is the account price saved the last time it did (fetchedAt).
+  source: "live" | "saved";
+  fetchedAt: string;
+};
+
+// The shop's SanMar ACCOUNT price for a style: live when SanMar answers,
+// otherwise the last saved account price if it's recent enough. Never the
+// catalog list price. Null only when neither is available.
+export async function getAccountPricing(style: string): Promise<AccountPricing | null> {
+  const live = await getLiveSanmarPricing(style);
+  if (live) return { rows: live, source: "live", fetchedAt: new Date().toISOString() };
+  const saved = await loadAccountPrices(style);
+  if (saved && ageDays(saved.fetchedAt) <= SAVED_PRICE_MAX_AGE_DAYS) {
+    return { rows: saved.rows, source: "saved", fetchedAt: saved.fetchedAt };
+  }
+  return null;
 }
 
 async function fetchLiveSanmarPricing(
@@ -190,7 +221,7 @@ async function fetchLiveSanmarPricing(
 
   try {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 8000);
+    const timeout = setTimeout(() => controller.abort(), 10000);
     const res = await fetch(PRICING_ENDPOINT, {
       method: "POST",
       headers: {
@@ -236,8 +267,8 @@ export async function applyLiveSanmarPricingToProducts(
     unique.map(async (styleNumber) => {
       const product = productsByStyle.get(styleNumber);
       if (!product) return;
-      const rows = await getLiveSanmarPricing(styleNumber);
-      if (!rows) {
+      const pricing = await getAccountPricing(styleNumber);
+      if (!pricing) {
         // Mark every size so quotes can warn that this is list price.
         productsByStyle.set(styleNumber, {
           ...product,
@@ -247,13 +278,18 @@ export async function applyLiveSanmarPricingToProducts(
         });
         return;
       }
-      const priceFor = livePriceResolver(rows, product.colors.map((c) => c.colorName));
+      const priceFor = livePriceResolver(pricing.rows, product.colors.map((c) => c.colorName));
       const colors = product.colors.map((c) => {
         if (!c.sizes) return c;
         const sizes = c.sizes.map((s) => {
           const live = priceFor(c.colorName, s.name);
           return live
-            ? { ...s, price: live, priceSource: "live" as const }
+            ? {
+                ...s,
+                price: live,
+                priceSource: pricing.source,
+                ...(pricing.source === "saved" ? { priceSavedAt: pricing.fetchedAt } : {}),
+              }
             : { ...s, priceSource: "catalog" as const };
         });
         return { ...c, sizes };

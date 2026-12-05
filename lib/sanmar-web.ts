@@ -345,7 +345,12 @@ async function openBoxPage<T>(fn: (page: Page) => Promise<T>): Promise<T> {
     await page.setUserAgent(
       "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36"
     );
-    const login = await signIn(page);
+    let login = await signIn(page);
+    if (!login.ok) {
+      // One retry: SanMar's login page sometimes loads slowly or half-way.
+      await new Promise((r) => setTimeout(r, 3000));
+      login = await signIn(page);
+    }
     if (!login.ok) throw new Error(`SanMar sign-in failed: ${login.detail}`);
     // The cart page loads SanMar's own axios setup (CSRF headers) used below.
     await page.goto(`${SANMAR_WEB}/cart`, { waitUntil: "networkidle2", timeout: 40000 });
