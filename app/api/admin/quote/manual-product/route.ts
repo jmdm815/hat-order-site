@@ -11,7 +11,7 @@ import { Product } from "@/lib/types";
 export type ManualQuoteSizeRow = {
   name: string;
   cost: number; // raw vendor cost (live SanMar pricing when available, else catalog/list price)
-  costSource?: "live" | "catalog"; // SanMar only — "catalog" means list price, not this account's
+  costSource?: "live" | "saved" | "catalog"; // SanMar only — "catalog" means list price, not this account's
   markupPercent: number;
   price: number; // cost marked up — what actually feeds the quote as garmentUnitPrice
   inventory?: number;

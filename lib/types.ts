@@ -30,7 +30,10 @@ export type ProductSize = {
   // service (sale price when one is active); "catalog" = the live lookup
   // failed or didn't match, so price is the catalog feed's list price,
   // which runs higher than what the shop actually pays.
-  priceSource?: "live" | "catalog";
+  // "saved" = SanMar didn't answer, so this is the account price saved the
+  // last time it did (priceSavedAt); still the shop's real price, not list.
+  priceSource?: "live" | "saved" | "catalog";
+  priceSavedAt?: string;
 };
 
 export type ProductColor = {

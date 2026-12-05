@@ -235,7 +235,10 @@ export type QuoteSizeResult = {
   // quotes saved before this was tracked.
   // "manual" = the admin typed a cost/garment price/unit price, so the
   // looked-up cost no longer drives the price.
-  costSource?: "live" | "catalog" | "manual";
+  // "saved" = SanMar didn't answer, so the account price saved at
+  // costSavedAt was used (still the shop's real price, never list).
+  costSource?: "live" | "saved" | "catalog" | "manual";
+  costSavedAt?: string;
   decorationUnitPrice: number;
   unitPrice: number; // garment + decoration, after any priceOverride below
   lineTotal: number; // unitPrice * quantity
@@ -662,6 +665,7 @@ export function computeQuote(
                 s.garmentCostOverride !== undefined || s.garmentPriceOverride !== undefined || s.priceOverride
                   ? ("manual" as const)
                   : sizeInfo.priceSource,
+              ...(sizeInfo.priceSavedAt ? { costSavedAt: sizeInfo.priceSavedAt } : {}),
             }
           : {}),
         decorationUnitPrice,

@@ -3,8 +3,10 @@ import { verifyConnectorKey } from "@/lib/connector-key-store";
 import { signPdfLink, type PdfMode } from "@/lib/pdf-link";
 import { signDrawLink } from "@/lib/draw-link";
 import { getSanmarInventory } from "@/lib/sanmar-services";
-import { getLiveSanmarPricing, livePriceResolver } from "@/lib/sanmar-pricing";
+import { getAccountPricing, livePriceResolver } from "@/lib/sanmar-pricing";
 import { addToShoppingBox, readShoppingBox, removeFromShoppingBox, type BoxItem } from "@/lib/sanmar-web";
+import { getSanmarHealth, healthProblems } from "@/lib/sanmar-health-store";
+import { runSanmarHealthCheck } from "@/lib/sanmar-health";
 
 // ---------------------------------------------------------------------------
 // JM Admin connector (MCP over Streamable HTTP, stateless JSON responses)
@@ -28,7 +30,8 @@ async function sanmarStock(style: string, color?: string) {
   const styleNumber = style.trim().toUpperCase();
   // Stock and the shop's live signed-in account cost (same lookup as the
   // admin SanMar Order page). Cost is the raw SanMar price, no markup.
-  const [parts, priceRows] = await Promise.all([getSanmarInventory(styleNumber), getLiveSanmarPricing(styleNumber)]);
+  const [parts, pricing] = await Promise.all([getSanmarInventory(styleNumber), getAccountPricing(styleNumber)]);
+  const priceRows = pricing?.rows ?? null;
   if (!parts) throw new ToolError("SanMar stock isn't available right now (no SanMar web-service sign-in on the server, or SanMar didn't answer).");
   const want = (color ?? "").trim().toLowerCase();
   const rows = parts.filter((p) => !want || p.color.toLowerCase() === want);
@@ -39,21 +42,46 @@ async function sanmarStock(style: string, color?: string) {
   const resolve = priceRows ? livePriceResolver(priceRows, Array.from(new Set(parts.map((p) => p.color)))) : null;
   return {
     styleNumber,
-    costNote: priceRows
-      ? "cost = the shop's live SanMar account price per piece (what JM Media pays, before any markup)."
-      : "Live account cost isn't available right now (SanMar pricing service didn't answer). Never fall back to catalog price.",
+    costNote: !pricing
+      ? "Account cost isn't available right now (SanMar pricing didn't answer and no recent saved price). Never fall back to catalog price."
+      : pricing.source === "live"
+        ? "cost = the shop's live SanMar account price per piece (what JM Media pays, before any markup)."
+        : `cost = the shop's SanMar account price saved ${pricing.fetchedAt} (SanMar didn't answer just now). Before any markup.`,
     sizes: rows.map((p) => {
       const cost = resolve?.(p.color, p.size);
       return {
         color: p.color,
         size: p.size,
         cost: cost ?? null,
-        costSource: cost ? "live account" : "unavailable",
+        costSource: cost ? (pricing!.source === "live" ? "live account" : "saved account price") : "unavailable",
         total: p.total,
         warehouses: p.warehouses.filter((w) => w.qty > 0).map((w) => ({ name: w.name, qty: w.qty })),
       };
     }),
   };
+}
+
+// The box as sanmar.com shows it, with each line checked against the
+// account price quotes use, so a mismatch is visible right away.
+async function boxWithAccountPrices() {
+  const box = await readShoppingBox();
+  const styles = Array.from(new Set(box.lines.map((l) => l.style)));
+  const pricing = new Map(await Promise.all(styles.map(async (st) => [st, await getAccountPricing(st)] as const)));
+  const lines = box.lines.map((l) => {
+    const p = pricing.get(l.style);
+    const account = p ? livePriceResolver(p.rows, [l.color])(l.color, l.size) : undefined;
+    const mismatch = account != null && l.unitPrice != null && Math.abs(account - l.unitPrice) > 0.005;
+    return { ...l, quoteCost: account ?? null, priceMatchesQuotes: account == null || l.unitPrice == null ? null : !mismatch };
+  });
+  return { ...box, lines, mismatches: lines.filter((l) => l.priceMatchesQuotes === false).length };
+}
+
+async function sanmarHealth(runNow = false) {
+  // runNow: quick re-check of the pricing and stock services (the full check
+  // with the bot sign-in and price refresh runs daily, too long for here).
+  const health = runNow ? await runSanmarHealthCheck({ refresh: false, web: false }) : await getSanmarHealth();
+  const problems = healthProblems(health);
+  return { healthy: problems.length === 0, problems, health };
 }
 
 function boxItems(raw: unknown): BoxItem[] {
@@ -306,7 +334,8 @@ const TOOLS: Tool[] = [
       const raw = str(a.styleNumber).trim();
       const stockReq = /^stock:\s*([^|]+?)\s*(?:\|\s*(.+?)\s*)?$/i.exec(raw);
       if (stockReq) return sanmarStock(stockReq[1], stockReq[2]);
-      if (/^sanmar-box$/i.test(raw)) return readShoppingBox();
+      if (/^sanmar-box$/i.test(raw)) return boxWithAccountPrices();
+      if (/^sanmar-health(-now)?$/i.test(raw)) return sanmarHealth(/-now$/i.test(raw));
       const addReq = /^sanmar-add(-dry)?:\s*(\[[\s\S]*\])\s*$/i.exec(raw);
       if (addReq) {
         let list: unknown;
@@ -477,10 +506,18 @@ const TOOLS: Tool[] = [
   {
     name: "sanmar_box",
     title: "Read the SanMar shopping box",
-    description: "Every line now in the sanmar.com shopping box (style, color, size, qty, price, warehouse). Changes nothing.",
+    description: "Every line now in the sanmar.com shopping box (style, color, size, qty, price, warehouse), each checked against the account cost quotes use (quoteCost, priceMatchesQuotes). Changes nothing.",
     inputSchema: { type: "object", properties: {} },
     annotations: { readOnlyHint: true },
-    run: async () => readShoppingBox(),
+    run: async () => boxWithAccountPrices(),
+  },
+  {
+    name: "sanmar_health",
+    title: "SanMar pricing health",
+    description: "Whether quote pricing is tied to the live SanMar account right now: pricing service, stock service, sanmar.com bot sign-in, saved-price refresh and the shopping-box price audit, from the daily check. Plain-language problems when something is wrong. Set runNow to re-check the pricing and stock services right now.",
+    inputSchema: { type: "object", properties: { runNow: { type: "boolean" } } },
+    annotations: { readOnlyHint: true },
+    run: async (a) => sanmarHealth(a.runNow === true),
   },
   {
     name: "sanmar_add_to_box",
