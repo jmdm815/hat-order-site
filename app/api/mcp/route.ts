@@ -3,6 +3,7 @@ import { verifyConnectorKey } from "@/lib/connector-key-store";
 import { signPdfLink, type PdfMode } from "@/lib/pdf-link";
 import { signDrawLink } from "@/lib/draw-link";
 import { getSanmarInventory } from "@/lib/sanmar-services";
+import { getLiveSanmarPricing, livePriceResolver } from "@/lib/sanmar-pricing";
 import { addToShoppingBox, readShoppingBox, removeFromShoppingBox, type BoxItem } from "@/lib/sanmar-web";
 
 // ---------------------------------------------------------------------------
@@ -24,7 +25,10 @@ export const maxDuration = 60;
 // Same robot the admin's SanMar order page uses. It can add to the shopping
 // box and read it; it never checks out and never removes anything.
 async function sanmarStock(style: string, color?: string) {
-  const parts = await getSanmarInventory(style.trim().toUpperCase());
+  const styleNumber = style.trim().toUpperCase();
+  // Stock and the shop's live signed-in account cost (same lookup as the
+  // admin SanMar Order page). Cost is the raw SanMar price, no markup.
+  const [parts, priceRows] = await Promise.all([getSanmarInventory(styleNumber), getLiveSanmarPricing(styleNumber)]);
   if (!parts) throw new ToolError("SanMar stock isn't available right now (no SanMar web-service sign-in on the server, or SanMar didn't answer).");
   const want = (color ?? "").trim().toLowerCase();
   const rows = parts.filter((p) => !want || p.color.toLowerCase() === want);
@@ -32,9 +36,23 @@ async function sanmarStock(style: string, color?: string) {
     const colors = Array.from(new Set(parts.map((p) => p.color))).sort();
     throw new ToolError(parts.length ? `Style ${style} has no color "${color}". Colors: ${colors.join(", ")}` : `SanMar has no stock record for style ${style}.`);
   }
+  const resolve = priceRows ? livePriceResolver(priceRows, Array.from(new Set(parts.map((p) => p.color)))) : null;
   return {
-    styleNumber: style.trim().toUpperCase(),
-    sizes: rows.map((p) => ({ color: p.color, size: p.size, total: p.total, warehouses: p.warehouses.filter((w) => w.qty > 0).map((w) => ({ name: w.name, qty: w.qty })) })),
+    styleNumber,
+    costNote: priceRows
+      ? "cost = the shop's live SanMar account price per piece (what JM Media pays, before any markup)."
+      : "Live account cost isn't available right now (SanMar pricing service didn't answer). Never fall back to catalog price.",
+    sizes: rows.map((p) => {
+      const cost = resolve?.(p.color, p.size);
+      return {
+        color: p.color,
+        size: p.size,
+        cost: cost ?? null,
+        costSource: cost ? "live account" : "unavailable",
+        total: p.total,
+        warehouses: p.warehouses.filter((w) => w.qty > 0).map((w) => ({ name: w.name, qty: w.qty })),
+      };
+    }),
   };
 }
 
@@ -447,7 +465,7 @@ const TOOLS: Tool[] = [
   {
     name: "sanmar_stock",
     title: "SanMar stock by warehouse",
-    description: "Live SanMar stock for a style, per size and warehouse. Give the color to see one color only.",
+    description: "Live SanMar stock for a style, per size and warehouse, plus each size's live account cost (what the shop pays SanMar, no markup). Give the color to see one color only.",
     inputSchema: {
       type: "object",
       properties: { styleNumber: { type: "string", description: "e.g. 8800, 8800B, PC54" }, color: { type: "string", description: "SanMar color name, e.g. Navy" } },
