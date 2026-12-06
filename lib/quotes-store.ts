@@ -1004,9 +1004,13 @@ export async function duplicateQuote(
     input: source.input,
     computed: source.computed,
     status: kind,
+    // A quote copied from a Potential quote stays a Potential quote (no QT
+    // number yet) so it lands next to the original instead of in Quotes.
     ...(kind === "invoice"
       ? { invoiceNumber: await nextInvoiceNumber(all), invoiceStatus: "unpaid" as InvoicePaymentStatus }
-      : { quoteNumber: await nextQuoteNumber(all) }),
+      : source.potential
+        ? { potential: true }
+        : { quoteNumber: await nextQuoteNumber(all) }),
   };
   const { persisted } = await writeRecord(record);
   return { record, persisted };
