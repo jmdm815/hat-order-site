@@ -77,6 +77,10 @@ export default function AdminSavedQuotesList({ view, refreshToken, onEdit }: Pro
   // overflow menu) is open, if any. Only one at a time — opening a new one
   // implicitly closes the last, same as copyMenuId above.
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  // Where the open "⋯" menu sits on screen. It's position: fixed so the
+  // table's scroll box (overflow-x-auto) can't cut it off on the last rows;
+  // it opens upward when there isn't room below the button.
+  const [menuPos, setMenuPos] = useState<{ right: number; top?: number; bottom?: number } | null>(null);
   // Quotes/Invoices: the to-do list (active) vs archived records.
   const [archiveView, setArchiveView] = useState<"active" | "archived">("active");
   // Delete dialog (optional reason).
@@ -131,16 +135,36 @@ export default function AdminSavedQuotesList({ view, refreshToken, onEdit }: Pro
   }, [refreshToken]);
 
   // Closes the "⋯" actions menu (and its nested "Create a copy" picker) on
-  // any click outside it — the menu itself and its toggle button call
-  // stopPropagation so this only fires for genuine outside clicks.
+  // any click outside it. stopPropagation alone isn't enough here: the App
+  // Router's React root is the document itself, so a document listener still
+  // sees clicks inside the menu — which used to close it the moment you
+  // clicked "Create a copy", before the Quote/Invoice choice could show.
   useEffect(() => {
     if (!openMenuId) return;
-    const close = () => {
+    // composedPath() is recorded when the click starts, so it still works when
+    // React has already swapped the clicked button out (e.g. "Create a copy"
+    // turning into the Quote/Invoice choice) before this listener runs.
+    const insideMenu = (e: Event) =>
+      e.composedPath().some((n) => n instanceof Element && n.hasAttribute("data-row-menu"));
+    const close = (e: MouseEvent) => {
+      if (insideMenu(e)) return;
+      setOpenMenuId(null);
+      setCopyMenuId(null);
+    };
+    // A fixed menu would drift away from its row on scroll, so close it.
+    const closeOnScroll = (e: Event) => {
+      if (insideMenu(e)) return;
       setOpenMenuId(null);
       setCopyMenuId(null);
     };
     document.addEventListener("click", close);
-    return () => document.removeEventListener("click", close);
+    window.addEventListener("scroll", closeOnScroll, true);
+    window.addEventListener("resize", closeOnScroll);
+    return () => {
+      document.removeEventListener("click", close);
+      window.removeEventListener("scroll", closeOnScroll, true);
+      window.removeEventListener("resize", closeOnScroll);
+    };
   }, [openMenuId]);
 
   // Converts a quote into a (new, linked) invoice, or reuses the existing
@@ -683,6 +707,16 @@ export default function AdminSavedQuotesList({ view, refreshToken, onEdit }: Pro
                         onClick={(e) => {
                           e.stopPropagation();
                           setCopyMenuId(null);
+                          if (!menuOpen) {
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            const right = Math.max(8, window.innerWidth - rect.right);
+                            const roomBelow = window.innerHeight - rect.bottom;
+                            setMenuPos(
+                              roomBelow < 420 && rect.top > roomBelow
+                                ? { right, bottom: window.innerHeight - rect.top + 4 }
+                                : { right, top: rect.bottom + 4 }
+                            );
+                          }
                           setOpenMenuId(menuOpen ? null : r.id);
                         }}
                         className="text-admin-ink/60 hover:text-admin-ink hover:bg-admin-ink/10 rounded-lg w-7 h-7 inline-flex items-center justify-center text-base leading-none"
@@ -693,8 +727,10 @@ export default function AdminSavedQuotesList({ view, refreshToken, onEdit }: Pro
 
                       {menuOpen && (
                         <div
+                          data-row-menu
                           onClick={(e) => e.stopPropagation()}
-                          className="absolute right-3 top-full mt-1 z-20 w-56 rounded-xl border border-admin-ink/15 bg-admin-card shadow-sm py-1 text-left"
+                          style={menuPos ? { position: "fixed", top: "auto", bottom: "auto", marginTop: 0, ...menuPos, maxHeight: "calc(100vh - 16px)", overflowY: "auto" } : undefined}
+                          className="absolute right-3 top-full mt-1 z-50 w-56 rounded-xl border border-admin-ink/15 bg-admin-card shadow-sm py-1 text-left"
                         >
                           {view === "deleted" ? (
                             <>
