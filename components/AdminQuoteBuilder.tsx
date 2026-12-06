@@ -498,6 +498,11 @@ type Props = {
   initialCustomerId?: string;
   // …and fill in this one of the customer's extra contacts instead of the primary.
   initialContactId?: string;
+  // Sales test version only (app/sales/builder): where saved-record PDFs are
+  // opened from, and where "open the linked quote/invoice" goes. Defaults
+  // are the real admin.
+  apiBase?: string;
+  recordHref?: (id: string) => string;
 };
 
 function linesFromRecord(record: QuoteRecord): PendingLine[] {
@@ -537,6 +542,8 @@ export default function AdminQuoteBuilder({
   createAs = "quote",
   initialCustomerId,
   initialContactId,
+  apiBase = "/api/admin",
+  recordHref = (id: string) => `/admin/quotes/${id}`,
 }: Props) {
   const router = useRouter();
   const [decorations, setDecorations] = useState<DecorationOption[]>([]);
@@ -2331,9 +2338,9 @@ export default function AdminQuoteBuilder({
         // As, which is why this still showed a random blob-id filename).
         // Cookies go along automatically since it's same-origin.
         if (tab) {
-          tab.location.href = `/api/admin/quotes/${recordId}/pdf?mode=${mode}`;
+          tab.location.href = `${apiBase}/quotes/${recordId}/pdf?mode=${mode}`;
         } else {
-          window.open(`/api/admin/quotes/${recordId}/pdf?mode=${mode}`, "_blank");
+          window.open(`${apiBase}/quotes/${recordId}/pdf?mode=${mode}`, "_blank");
         }
         return;
       }
@@ -2511,7 +2518,7 @@ export default function AdminQuoteBuilder({
         return;
       }
       const record = data.record as QuoteRecord;
-      router.push(`/admin/quotes/${record.id}`);
+      router.push(recordHref(record.id));
     } catch {
       setQuoteError("Failed to convert to invoice — check your connection and try again.");
     } finally {
@@ -2545,7 +2552,7 @@ export default function AdminQuoteBuilder({
         return;
       }
       const record = data.record as QuoteRecord;
-      router.push(`/admin/quotes/${record.id}`);
+      router.push(recordHref(record.id));
     } catch {
       setQuoteError("Failed to create a copy — check your connection and try again.");
     } finally {
@@ -2607,7 +2614,7 @@ export default function AdminQuoteBuilder({
             )}
             {activeRecord.status === "quote" && activeRecord.linkedInvoiceId && (
               <button
-                onClick={() => router.push(`/admin/quotes/${activeRecord.linkedInvoiceId}`)}
+                onClick={() => router.push(recordHref(activeRecord.linkedInvoiceId!))}
                 className="ml-2 px-2 py-0.5 rounded-full text-xs font-medium border border-admin-ink/20 text-admin-ink/88 hover:bg-admin-ink/5"
                 title="Open the invoice created from this quote"
               >
@@ -2616,7 +2623,7 @@ export default function AdminQuoteBuilder({
             )}
             {activeRecord.status === "invoice" && activeRecord.linkedQuoteId && (
               <button
-                onClick={() => router.push(`/admin/quotes/${activeRecord.linkedQuoteId}`)}
+                onClick={() => router.push(recordHref(activeRecord.linkedQuoteId!))}
                 className="ml-2 px-2 py-0.5 rounded-full text-xs font-medium border border-admin-ink/20 text-admin-ink/88 hover:bg-admin-ink/5"
                 title="Open the quote this invoice was created from"
               >

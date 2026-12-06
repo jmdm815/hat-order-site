@@ -93,8 +93,8 @@ export default function SalesQuoteScreen({ quote, repName }: { quote: DemoQuote;
   return (
     <main className="flex-1 w-full max-w-3xl mx-auto p-3 sm:p-6 touch-manipulation">
       {view === "rep" && (
-        <Link href="/sales" className="inline-block text-sm text-slate-500 mb-2">
-          ‹ Dashboard
+        <Link href="/sales/demo" className="inline-block text-sm text-slate-500 mb-2">
+          ‹ Sample quotes
         </Link>
       )}
       <div className="bg-white rounded-2xl shadow-sm p-5 sm:p-8 flex flex-col gap-5">
