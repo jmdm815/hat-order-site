@@ -41,6 +41,15 @@ export default function AdminQuotesTab({ kind }: Props) {
           >
             {showDeleted ? "← Back to list" : "Recently deleted"}
           </button>
+          {!showDeleted && kind === "quote" && (
+            <Link
+              href="/admin/quote-flow/new"
+              className="text-sm px-3 py-1.5 rounded-xl border border-admin-accent text-admin-accent hover:bg-admin-accent/5 shrink-0"
+              title="Step-by-step quote flow: customer and tax first, then line items one at a time"
+            >
+              + New quote (new flow)
+            </Link>
+          )}
           {!showDeleted && kind !== "potential" && (
             <Link
               href={kind === "invoice" ? "/admin/quotes/new?kind=invoice" : "/admin/quotes/new"}
