@@ -32,20 +32,37 @@ const CATALOGS: { id: Catalog; label: string }[] = [
   { id: "custom", label: "My products" },
 ];
 
-type LineDraft = {
-  index: number | "new";
+// One garment (style + color) inside a line item.
+type StyleDraft = {
+  uid: string;
   lineId: string;
   original?: QuoteLineInput;
-  decorationId: string;
-  priceColumnId: string;
   catalog: Catalog;
   styleNumber: string;
   productLabel: string;
   colorName: string;
   qty: Record<string, string>;
+  // Per-size overrides of the catalog cost / markup %. Blank = catalog pricing.
+  cost: Record<string, string>;
+  markup: Record<string, string>;
+  showMore: boolean;
+};
+
+// A line item being added or edited: one decoration shared by one or more
+// garments. Saved as one quote line per garment; they share the decoration,
+// price column and line-item number, so they price together at the combined
+// quantity (same grouping the classic builder uses).
+type LineDraft = {
+  indexes: number[]; // positions of the saved lines being edited; [] = new
+  decorationId: string;
+  priceColumnId: string;
+  lineItem: number;
   taxable: boolean;
   personalization: string;
+  styles: StyleDraft[];
 };
+
+type LineGroup = { key: string; indexes: number[] };
 
 type Details = {
   customer: { id?: string; name: string; company: string; email: string } | null;
@@ -87,20 +104,137 @@ function statusLabel(r: QuoteRecord): string {
   return r.potential ? "Potential quote" : "Quote";
 }
 
-function blankDraft(): LineDraft {
+function blankStyle(): StyleDraft {
+  return { uid: newLineId(), lineId: newLineId(), catalog: "sanmar", styleNumber: "", productLabel: "", colorName: "", qty: {}, cost: {}, markup: {}, showMore: false };
+}
+
+function styleFromLine(line: QuoteLineInput): StyleDraft {
+  const qty: Record<string, string> = {};
+  const cost: Record<string, string> = {};
+  const markup: Record<string, string> = {};
+  for (const sz of line.sizes) {
+    if (sz.quantity > 0) qty[sz.size] = String(sz.quantity);
+    if (typeof sz.garmentCostOverride === "number") cost[sz.size] = String(sz.garmentCostOverride);
+    if (typeof sz.garmentMarkupPercentOverride === "number") markup[sz.size] = String(sz.garmentMarkupPercentOverride);
+  }
   return {
-    index: "new",
-    lineId: newLineId(),
-    decorationId: "",
-    priceColumnId: "",
-    catalog: "sanmar",
-    styleNumber: "",
-    productLabel: "",
-    colorName: "",
-    qty: {},
-    taxable: true,
-    personalization: "",
+    uid: newLineId(),
+    lineId: line.lineId || newLineId(),
+    original: line,
+    catalog: line.catalogSource === "ss" ? "ss" : line.catalogSource === "custom" ? "custom" : "sanmar",
+    styleNumber: line.styleNumber ?? "",
+    productLabel: line.styleNumber ?? "",
+    colorName: line.colorName ?? "",
+    qty,
+    cost,
+    markup,
+    showMore: Object.keys(cost).length > 0 || Object.keys(markup).length > 0,
   };
+}
+
+const groupKeyOf = (l: QuoteLineInput) => `${l.decorationId ?? ""}::${l.priceColumnId ?? ""}::${l.lineItem ?? 0}`;
+
+// Lines that share a decoration, price column and line-item number are one
+// line item. Custom / customer-supplied lines stay on their own (they are
+// edited in the classic builder).
+function groupLines(lines: QuoteLineInput[]): LineGroup[] {
+  const groups: LineGroup[] = [];
+  const byKey = new Map<string, LineGroup>();
+  lines.forEach((l, i) => {
+    if (l.customerSupplied) {
+      groups.push({ key: `manual-${i}`, indexes: [i] });
+      return;
+    }
+    const key = groupKeyOf(l);
+    const g = byKey.get(key);
+    if (g) g.indexes.push(i);
+    else {
+      const ng = { key, indexes: [i] };
+      byKey.set(key, ng);
+      groups.push(ng);
+    }
+  });
+  return groups;
+}
+
+// A line-item number that keeps this group separate from every other line
+// with the same decoration + price column.
+function freeLineItem(lines: QuoteLineInput[], skip: number[], decorationId: string, priceColumnId: string, preferred: number): number {
+  const used = new Set<number>();
+  lines.forEach((l, i) => {
+    if (skip.includes(i)) return;
+    if ((l.decorationId ?? "") === decorationId && (l.priceColumnId ?? "") === priceColumnId) used.add(l.lineItem ?? 0);
+  });
+  if (!used.has(preferred)) return preferred;
+  for (let n = 0; n < 100; n++) if (!used.has(n)) return n;
+  return preferred;
+}
+
+function blankDraft(): LineDraft {
+  return { indexes: [], decorationId: "", priceColumnId: "", lineItem: 0, taxable: true, personalization: "", styles: [blankStyle()] };
+}
+
+function draftFromGroup(lines: QuoteLineInput[], indexes: number[]): LineDraft {
+  const first = lines[indexes[0]];
+  return {
+    indexes,
+    decorationId: first.decorationId ?? "",
+    priceColumnId: first.priceColumnId ?? "",
+    lineItem: first.lineItem ?? 0,
+    taxable: indexes.every((i) => lines[i].taxable !== false),
+    personalization: first.personalization ?? "",
+    styles: indexes.map((i) => styleFromLine(lines[i])),
+  };
+}
+
+const num = (v: string | undefined): number | null => {
+  if (v === undefined || v.trim() === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+};
+
+// The quote lines a draft turns into (garments with no quantity are left out).
+function linesFromDraft(d: LineDraft, allLines: QuoteLineInput[], sizeOrders: Record<string, string[]>): QuoteLineInput[] {
+  const lineItem = freeLineItem(allLines, d.indexes, d.decorationId, d.decorationId ? d.priceColumnId : "", d.lineItem);
+  const out: QuoteLineInput[] = [];
+  d.styles.forEach((st) => {
+    if (!st.styleNumber || !st.colorName) return;
+    const order = sizeOrders[st.uid] ?? [];
+    const originalBySize = new Map((st.original?.sizes ?? []).map((x) => [x.size, x] as const));
+    const names = [...order, ...Object.keys(st.qty).filter((n) => !order.includes(n))];
+    const sizes: QuoteSizeInput[] = [];
+    for (const name of names) {
+      const quantity = Math.max(0, Math.floor(Number(st.qty[name]) || 0));
+      if (quantity <= 0) continue;
+      // Keep anything already stored on this size (e.g. a custom unit price).
+      const size: QuoteSizeInput = { ...(originalBySize.get(name) ?? {}), size: name, quantity };
+      const c = num(st.cost[name]);
+      const m = num(st.markup[name]);
+      if (c === null) delete size.garmentCostOverride;
+      else size.garmentCostOverride = c;
+      if (m === null) delete size.garmentMarkupPercentOverride;
+      else size.garmentMarkupPercentOverride = m;
+      sizes.push(size);
+    }
+    if (sizes.length === 0) return;
+    const line: QuoteLineInput = {
+      ...(st.original ?? {}),
+      lineId: st.lineId,
+      styleNumber: st.styleNumber,
+      catalogSource: st.catalog === "ss" || st.catalog === "sanmar" ? st.catalog : undefined,
+      colorName: st.colorName,
+      sizes,
+      decorationId: d.decorationId || undefined,
+      priceColumnId: d.decorationId && d.priceColumnId ? d.priceColumnId : undefined,
+      taxable: d.taxable,
+    };
+    if (lineItem) line.lineItem = lineItem;
+    else delete line.lineItem;
+    // "Location details" lives on the first garment; others keep their own.
+    if (out.length === 0) line.personalization = d.personalization.trim() || undefined;
+    out.push(line);
+  });
+  return out;
 }
 
 const fieldCls =
@@ -239,74 +373,49 @@ export default function QuoteFlow({ quoteId, startAdding = false }: { quoteId?: 
     }
   }
 
-  function draftFromLine(line: QuoteLineInput, index: number): LineDraft {
-    const qty: Record<string, string> = {};
-    for (const s of line.sizes) if (s.quantity > 0) qty[s.size] = String(s.quantity);
-    return {
-      index,
-      lineId: line.lineId || newLineId(),
-      original: line,
-      decorationId: line.decorationId ?? "",
-      priceColumnId: line.priceColumnId ?? "",
-      catalog: line.catalogSource === "ss" ? "ss" : line.catalogSource === "custom" ? "custom" : "sanmar",
-      styleNumber: line.styleNumber ?? "",
-      productLabel: line.styleNumber ?? "",
-      colorName: line.colorName ?? "",
-      qty,
-      taxable: line.taxable !== false,
-      personalization: line.personalization ?? "",
-    };
-  }
-
-  function lineFromDraft(d: LineDraft, sizeOrder: string[]): QuoteLineInput {
-    const originalBySize = new Map((d.original?.sizes ?? []).map((s) => [s.size, s] as const));
-    const names = [...sizeOrder, ...Object.keys(d.qty).filter((n) => !sizeOrder.includes(n))];
-    const sizes: QuoteSizeInput[] = [];
-    for (const name of names) {
-      const quantity = Math.max(0, Math.floor(Number(d.qty[name]) || 0));
-      if (quantity <= 0) continue;
-      // Keep anything already stored on this size (e.g. a custom price).
-      sizes.push({ ...(originalBySize.get(name) ?? {}), size: name, quantity });
-    }
-    return {
-      ...(d.original ?? {}),
-      lineId: d.lineId,
-      styleNumber: d.styleNumber,
-      catalogSource: d.catalog === "ss" || d.catalog === "sanmar" ? d.catalog : undefined,
-      colorName: d.colorName,
-      sizes,
-      decorationId: d.decorationId || undefined,
-      priceColumnId: d.decorationId && d.priceColumnId ? d.priceColumnId : undefined,
-      taxable: d.taxable,
-      personalization: d.personalization.trim() || undefined,
-    };
-  }
-
-  async function saveLine(d: LineDraft, sizeOrder: string[]): Promise<boolean> {
+  async function saveLine(d: LineDraft, sizeOrders: Record<string, string[]>): Promise<boolean> {
     if (!record) return false;
-    const line = lineFromDraft(d, sizeOrder);
-    const lines = [...record.input.lines];
-    if (d.index === "new") lines.push(line);
-    else lines[d.index] = line;
+    const all = record.input.lines;
+    const built = linesFromDraft(d, all, sizeOrders);
+    if (built.length === 0) return false;
+    const at = d.indexes.length ? Math.min(...d.indexes) : all.length;
+    const lines: QuoteLineInput[] = [];
+    all.forEach((l, i) => {
+      if (i === at) lines.push(...built);
+      if (!d.indexes.includes(i)) lines.push(l);
+    });
+    if (at >= all.length) lines.push(...built);
     const saved = await saveInput({ ...record.input, lines });
     if (saved) setDraft(null);
     return Boolean(saved);
   }
 
-  async function removeLine(index: number) {
+  async function removeGroup(g: LineGroup) {
     if (!record) return;
     setMenuFor(null);
-    if (!window.confirm("Remove this line item from the quote?")) return;
-    await saveInput({ ...record.input, lines: record.input.lines.filter((_, i) => i !== index) });
+    if (!window.confirm(g.indexes.length > 1 ? "Remove this line item and all its garments from the quote?" : "Remove this line item from the quote?")) return;
+    await saveInput({ ...record.input, lines: record.input.lines.filter((_, i) => !g.indexes.includes(i)) });
   }
 
-  async function duplicateLine(index: number) {
+  async function duplicateGroup(g: LineGroup) {
     if (!record) return;
     setMenuFor(null);
-    const src = record.input.lines[index];
-    const copy: QuoteLineInput = { ...src, lineId: newLineId() };
-    const lines = [...record.input.lines];
-    lines.splice(index + 1, 0, copy);
+    const all = record.input.lines;
+    const first = all[g.indexes[0]];
+    // A new line-item number keeps the copy separate from the original.
+    const taken = new Set(all.filter((l) => (l.decorationId ?? "") === (first.decorationId ?? "") && (l.priceColumnId ?? "") === (first.priceColumnId ?? "")).map((l) => l.lineItem ?? 0));
+    let n = 0;
+    while (taken.has(n) && n < 99) n++;
+    const copies = g.indexes.map((i) => {
+      const c: QuoteLineInput = { ...all[i], lineId: newLineId() };
+      if (!c.customerSupplied) {
+        if (n) c.lineItem = n;
+        else delete c.lineItem;
+      }
+      return c;
+    });
+    const last = Math.max(...g.indexes);
+    const lines = [...all.slice(0, last + 1), ...copies, ...all.slice(last + 1)];
     await saveInput({ ...record.input, lines });
   }
 
@@ -319,6 +428,7 @@ export default function QuoteFlow({ quoteId, startAdding = false }: { quoteId?: 
     [computed]
   );
 
+  const groups = useMemo(() => groupLines(record?.input.lines ?? []), [record]);
   const isInvoice = record?.status === "invoice";
 
   return (
@@ -414,7 +524,7 @@ export default function QuoteFlow({ quoteId, startAdding = false }: { quoteId?: 
                   tab === t ? "border-admin-accent text-admin-accent font-semibold" : "border-transparent text-admin-ink/70 hover:text-admin-ink"
                 }`}
               >
-                {t === "items" ? `Items (${record.input.lines.length})` : "Notes"}
+                {t === "items" ? `Items (${groups.length})` : "Notes"}
               </button>
             ))}
           </div>
@@ -429,10 +539,12 @@ export default function QuoteFlow({ quoteId, startAdding = false }: { quoteId?: 
               </div>
 
               <div className="space-y-3">
-                {record.input.lines.map((line, i) =>
-                  draft && draft.index === i ? (
+                {groups.map((g, gi) => {
+                  const lines = g.indexes.map((i) => record.input.lines[i]);
+                  const editingThis = draft !== null && draft.indexes.length > 0 && draft.indexes[0] === g.indexes[0];
+                  return editingThis && draft ? (
                     <LineEditor
-                      key={`edit-${i}`}
+                      key={`edit-${g.key}`}
                       draft={draft}
                       setDraft={setDraft}
                       record={record}
@@ -440,29 +552,28 @@ export default function QuoteFlow({ quoteId, startAdding = false }: { quoteId?: 
                       saving={saving}
                       onCancel={() => setDraft(null)}
                       onSave={saveLine}
-                      lineFromDraft={lineFromDraft}
                     />
                   ) : (
                     <LineSummary
-                      key={line.lineId ?? i}
-                      number={i + 1}
-                      line={line}
-                      result={resultFor(line, i)}
-                      menuOpen={menuFor === i}
-                      onMenu={() => setMenuFor(menuFor === i ? null : i)}
+                      key={`${g.key}-${g.indexes[0]}`}
+                      number={gi + 1}
+                      lines={lines}
+                      results={g.indexes.map((i) => resultFor(record.input.lines[i], i))}
+                      menuOpen={menuFor === gi}
+                      onMenu={() => setMenuFor(menuFor === gi ? null : gi)}
                       disabled={Boolean(draft) || saving}
                       classicHref={`/admin/quotes/${record.id}`}
                       onEdit={() => {
                         setMenuFor(null);
-                        setDraft(draftFromLine(line, i));
+                        setDraft(draftFromGroup(record.input.lines, g.indexes));
                       }}
-                      onDuplicate={() => duplicateLine(i)}
-                      onRemove={() => removeLine(i)}
+                      onDuplicate={() => duplicateGroup(g)}
+                      onRemove={() => removeGroup(g)}
                     />
-                  )
-                )}
+                  );
+                })}
 
-                {draft && draft.index === "new" && (
+                {draft && draft.indexes.length === 0 && (
                   <LineEditor
                     draft={draft}
                     setDraft={setDraft}
@@ -471,7 +582,6 @@ export default function QuoteFlow({ quoteId, startAdding = false }: { quoteId?: 
                     saving={saving}
                     onCancel={() => setDraft(null)}
                     onSave={saveLine}
-                    lineFromDraft={lineFromDraft}
                   />
                 )}
 
@@ -752,12 +862,12 @@ function DetailsModal({
 }
 
 // ---------------------------------------------------------------------------
-// A saved line, collapsed
+// A saved line item, collapsed: one decoration, one row per garment
 // ---------------------------------------------------------------------------
 function LineSummary({
   number,
-  line,
-  result,
+  lines,
+  results,
   menuOpen,
   onMenu,
   disabled,
@@ -767,8 +877,8 @@ function LineSummary({
   onRemove,
 }: {
   number: number;
-  line: QuoteLineInput;
-  result?: QuoteLineResult;
+  lines: QuoteLineInput[];
+  results: (QuoteLineResult | undefined)[];
   menuOpen: boolean;
   onMenu: () => void;
   disabled: boolean;
@@ -777,11 +887,14 @@ function LineSummary({
   onDuplicate: () => void;
   onRemove: () => void;
 }) {
-  const manual = Boolean(line.customerSupplied);
-  const thumb = useLineThumb(manual ? undefined : line);
-  const title = result?.decorationLabel ?? (manual ? "Custom item" : "Garment only");
-  const product = manual ? line.itemDescription : result ? result.productName || result.brandName : line.styleNumber;
-  const sizes = result?.sizes ?? [];
+  const first = lines[0];
+  const firstResult = results[0];
+  const manual = Boolean(first.customerSupplied);
+  const title = firstResult?.decorationLabel ?? (manual ? "Custom item" : "Garment only");
+  const quantity = lines.reduce((n, l, i) => n + (results[i]?.quantity ?? l.sizes.reduce((q, s) => q + s.quantity, 0)), 0);
+  const priced = results.every(Boolean);
+  const total = results.reduce((n, r) => n + (r?.subtotal ?? 0), 0);
+  const details = lines.map((l) => l.personalization).filter(Boolean);
   return (
     <article className="rounded-2xl border border-admin-ink/10 bg-admin-card p-4 shadow-sm">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -789,18 +902,18 @@ function LineSummary({
           <span className="text-sm font-semibold text-admin-ink/60 w-5 shrink-0">{number}</span>
           <div className="min-w-0">
             <h3 className="text-sm font-bold text-admin-ink">{title}</h3>
-            {result?.priceColumnLabel && <p className="text-xs text-admin-ink/70">{result.priceColumnLabel}</p>}
+            {firstResult?.priceColumnLabel && <p className="text-xs text-admin-ink/70">{firstResult.priceColumnLabel}</p>}
           </div>
         </div>
         <div className="flex items-center gap-4">
           <dl className="flex items-center gap-4 text-sm">
             <div>
               <dt className="text-xs text-admin-ink/60">Quantity</dt>
-              <dd className="font-semibold text-admin-ink">{result?.quantity ?? line.sizes.reduce((n, s) => n + s.quantity, 0)}</dd>
+              <dd className="font-semibold text-admin-ink">{quantity}</dd>
             </div>
             <div>
               <dt className="text-xs text-admin-ink/60">Total</dt>
-              <dd className="font-semibold text-admin-ink">{result ? money(result.subtotal) : "—"}</dd>
+              <dd className="font-semibold text-admin-ink">{priced ? money(total) : "—"}</dd>
             </div>
           </dl>
           <div className="relative">
@@ -822,61 +935,75 @@ function LineSummary({
         </div>
       </div>
 
-      <div className="mt-3 flex flex-col lg:flex-row lg:items-center gap-4 rounded-xl border border-admin-ink/10 p-3">
-        <div className="flex items-center gap-3 lg:w-72 shrink-0 min-w-0">
-          <div className="h-14 w-14 shrink-0 rounded-lg bg-admin-ink/5 overflow-hidden">
-            {thumb && (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img src={thumb} alt="" className="h-full w-full object-contain" />
-            )}
-          </div>
-          <div className="min-w-0">
-            <p className="text-sm text-admin-ink break-words">{product}</p>
-            <p className="text-xs text-admin-ink/70">{[line.styleNumber && !manual ? line.styleNumber : null, result?.colorName ?? line.colorName].filter(Boolean).join(" · ")}</p>
-          </div>
-        </div>
-        {sizes.length > 0 && (
-          <div className="overflow-x-auto">
-            <table className="text-sm text-admin-ink border-collapse">
-              <tbody>
-                <tr>
-                  <th scope="row" className="pr-3 py-1 text-left text-xs font-medium text-admin-ink/60 whitespace-nowrap">Size</th>
-                  {sizes.map((s) => (
-                    <th key={s.size} scope="col" className="px-3 py-1 text-center font-semibold border border-admin-ink/10 bg-admin-ink/5 min-w-14">{s.size}</th>
-                  ))}
-                </tr>
-                <tr>
-                  <th scope="row" className="pr-3 py-1 text-left text-xs font-medium text-admin-ink/60 whitespace-nowrap">Quantity</th>
-                  {sizes.map((s) => (
-                    <td key={s.size} className="px-3 py-1 text-center border border-admin-ink/10">{s.quantity}</td>
-                  ))}
-                </tr>
-                <tr>
-                  <th scope="row" className="pr-3 py-1 text-left text-xs font-medium text-admin-ink/60 whitespace-nowrap">Price each</th>
-                  {sizes.map((s) => (
-                    <td key={s.size} className="px-3 py-1 text-center border border-admin-ink/10">{s.unitPrice.toFixed(2)}</td>
-                  ))}
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        )}
+      <div className="mt-3 space-y-2">
+        {lines.map((line, i) => (
+          <StyleSummaryRow key={line.lineId ?? i} line={line} result={results[i]} />
+        ))}
       </div>
-      {line.personalization && <p className="mt-2 text-xs text-admin-ink/70">Details: {line.personalization}</p>}
+      {details.length > 0 && <p className="mt-2 text-xs text-admin-ink/70">Details: {details.join(" · ")}</p>}
     </article>
   );
 }
 
-// Garment photo for a saved line (one product lookup per style+catalog, shared).
-const thumbCache = new Map<string, Promise<ManualQuoteProduct | null>>();
+function StyleSummaryRow({ line, result }: { line: QuoteLineInput; result?: QuoteLineResult }) {
+  const manual = Boolean(line.customerSupplied);
+  const thumb = useLineThumb(manual ? undefined : line);
+  const product = manual ? line.itemDescription : result ? result.productName || result.brandName : line.styleNumber;
+  const sizes = result?.sizes ?? [];
+  return (
+    <div className="flex flex-col lg:flex-row lg:items-center gap-4 rounded-xl border border-admin-ink/10 p-3">
+      <div className="flex items-center gap-3 lg:w-72 shrink-0 min-w-0">
+        <div className="h-14 w-14 shrink-0 rounded-lg bg-admin-ink/5 overflow-hidden">
+          {thumb && (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={thumb} alt="" className="h-full w-full object-contain" />
+          )}
+        </div>
+        <div className="min-w-0">
+          <p className="text-sm text-admin-ink break-words">{product}</p>
+          <p className="text-xs text-admin-ink/70">{[line.styleNumber && !manual ? line.styleNumber : null, result?.colorName ?? line.colorName].filter(Boolean).join(" · ")}</p>
+        </div>
+      </div>
+      {sizes.length > 0 && (
+        <div className="overflow-x-auto">
+          <table className="text-sm text-admin-ink border-collapse">
+            <tbody>
+              <tr>
+                <th scope="row" className="pr-3 py-1 text-left text-xs font-medium text-admin-ink/60 whitespace-nowrap">Size</th>
+                {sizes.map((s) => (
+                  <th key={s.size} scope="col" className="px-3 py-1 text-center font-semibold border border-admin-ink/10 bg-admin-ink/5 min-w-14">{s.size}</th>
+                ))}
+              </tr>
+              <tr>
+                <th scope="row" className="pr-3 py-1 text-left text-xs font-medium text-admin-ink/60 whitespace-nowrap">Quantity</th>
+                {sizes.map((s) => (
+                  <td key={s.size} className="px-3 py-1 text-center border border-admin-ink/10">{s.quantity}</td>
+                ))}
+              </tr>
+              <tr>
+                <th scope="row" className="pr-3 py-1 text-left text-xs font-medium text-admin-ink/60 whitespace-nowrap">Price each</th>
+                {sizes.map((s) => (
+                  <td key={s.size} className="px-3 py-1 text-center border border-admin-ink/10">{s.unitPrice.toFixed(2)}</td>
+                ))}
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// One product lookup per style + catalog, shared by photos and the editor.
+const productCache = new Map<string, Promise<ManualQuoteProduct | null>>();
 function loadProduct(styleNumber: string, catalog: Catalog): Promise<ManualQuoteProduct | null> {
   const key = `${catalog}:${styleNumber.toUpperCase()}`;
-  let p = thumbCache.get(key);
+  let p = productCache.get(key);
   if (!p) {
     p = fetch(`/api/admin/quote/manual-product?style=${encodeURIComponent(styleNumber)}&catalog=${catalog}`)
       .then(async (r) => (r.ok ? ((await r.json())?.product as ManualQuoteProduct) ?? null : null))
       .catch(() => null);
-    thumbCache.set(key, p);
+    productCache.set(key, p);
   }
   return p;
 }
@@ -902,8 +1029,10 @@ function useLineThumb(line?: QuoteLineInput): string | null {
 }
 
 // ---------------------------------------------------------------------------
-// A line being added or edited
+// A line item being added or edited
 // ---------------------------------------------------------------------------
+type ProductEntry = ManualQuoteProduct | "missing";
+
 function LineEditor({
   draft,
   setDraft,
@@ -912,7 +1041,6 @@ function LineEditor({
   saving,
   onCancel,
   onSave,
-  lineFromDraft,
 }: {
   draft: LineDraft;
   setDraft: (d: LineDraft) => void;
@@ -920,72 +1048,56 @@ function LineEditor({
   decorations: DecorationOption[];
   saving: boolean;
   onCancel: () => void;
-  onSave: (d: LineDraft, sizeOrder: string[]) => Promise<boolean>;
-  lineFromDraft: (d: LineDraft, sizeOrder: string[]) => QuoteLineInput;
+  onSave: (d: LineDraft, sizeOrders: Record<string, string[]>) => Promise<boolean>;
 }) {
-  const [query, setQuery] = useState("");
-  const [results, setResults] = useState<ManualQuoteSearchResult[]>([]);
-  const [searching, setSearching] = useState(false);
-  const [product, setProduct] = useState<ManualQuoteProduct | null>(null);
-  const [productState, setProductState] = useState<"idle" | "loading" | "missing">("idle");
-  const [preview, setPreview] = useState<{ line?: QuoteLineResult; quote?: ComputedQuote } | null>(null);
+  const [products, setProducts] = useState<Record<string, ProductEntry>>({});
+  const [preview, setPreview] = useState<Record<string, QuoteLineResult> | null>(null);
   const [previewing, setPreviewing] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
 
-  // Product search as you type.
+  // Load colors, sizes and prices for every garment's product.
+  const wanted = draft.styles.filter((s) => s.styleNumber).map((s) => `${s.catalog}:${s.styleNumber}`);
+  const wantedKey = [...new Set(wanted)].sort().join("|");
   useEffect(() => {
-    const q = query.trim();
-    if (q.length < 2) return;
+    if (!wantedKey) return;
     let alive = true;
-    const t = setTimeout(() => {
-      setSearching(true);
-      fetch(`/api/admin/quote/search-products?q=${encodeURIComponent(q)}&catalog=${draft.catalog}`)
-        .then((r) => (r.ok ? r.json() : null))
-        .then((d) => alive && setResults((d?.results as ManualQuoteSearchResult[]) ?? []))
-        .catch(() => alive && setResults([]))
-        .finally(() => alive && setSearching(false));
-    }, 300);
-    return () => {
-      alive = false;
-      clearTimeout(t);
-    };
-  }, [query, draft.catalog]);
-
-  // Load the chosen product's colors, sizes and prices.
-  const style = draft.styleNumber;
-  const catalog = draft.catalog;
-  useEffect(() => {
-    if (!style) return;
-    let alive = true;
-    loadProduct(style, catalog).then((p) => {
-      if (!alive) return;
-      setProduct(p);
-      setProductState(p ? "idle" : "missing");
-    });
+    for (const key of wantedKey.split("|")) {
+      const [catalog, ...rest] = key.split(":");
+      loadProduct(rest.join(":"), catalog as Catalog).then((p) => {
+        if (alive) setProducts((prev) => (prev[key] ? prev : { ...prev, [key]: p ?? "missing" }));
+      });
+    }
     return () => {
       alive = false;
     };
-  }, [style, catalog]);
+  }, [wantedKey]);
 
-  const color = product?.colors.find((c) => c.colorName === draft.colorName);
-  const sizeRows = useMemo(() => color?.sizes ?? [], [color]);
-  const sizeOrder = useMemo(() => sizeRows.map((s) => s.name), [sizeRows]);
-  const totalQty = Object.values(draft.qty).reduce((n, v) => n + Math.max(0, Math.floor(Number(v) || 0)), 0);
+  const productFor = (s: StyleDraft): ProductEntry | undefined => (s.styleNumber ? products[`${s.catalog}:${s.styleNumber}`] : undefined);
+  const colorFor = (s: StyleDraft) => {
+    const p = productFor(s);
+    return p && p !== "missing" ? p.colors.find((c) => c.colorName === s.colorName) : undefined;
+  };
+  const sizeOrders: Record<string, string[]> = {};
+  for (const s of draft.styles) sizeOrders[s.uid] = (colorFor(s)?.sizes ?? []).map((x) => x.name);
+  const sizeOrdersKey = JSON.stringify(sizeOrders);
+
+  const qtyOf = (s: StyleDraft) => Object.values(s.qty).reduce((n, v) => n + Math.max(0, Math.floor(Number(v) || 0)), 0);
+  const totalQty = draft.styles.reduce((n, s) => n + qtyOf(s), 0);
   const decoration = decorations.find((d) => d.id === draft.decorationId);
   const columns = decoration?.priceColumns ?? [];
   const needsColumn = columns.length > 0 && !draft.priceColumnId;
-  const ready = Boolean(style && draft.colorName && totalQty > 0 && !needsColumn);
+  // A garment that has been started must be finished (product + color).
+  const unfinished = draft.styles.some((s) => (s.styleNumber && !s.colorName) || (!s.styleNumber && qtyOf(s) > 0));
+  const ready = totalQty > 0 && !needsColumn && !unfinished;
 
-  // Live pricing for this line, priced together with the rest of the quote.
-  const candidate = useMemo(() => (ready ? lineFromDraft(draft, sizeOrder) : null), [ready, draft, sizeOrder, lineFromDraft]);
-  const candidateKey = candidate ? JSON.stringify(candidate) : "";
+  // Live pricing for this line item, priced together with the rest of the quote.
+  const candidateKey = ready ? JSON.stringify(linesFromDraft(draft, record.input.lines, sizeOrders)) : "";
   useEffect(() => {
-    if (!candidate) return;
+    if (!candidateKey) return;
     let alive = true;
     const t = setTimeout(() => {
-      const lines = [...record.input.lines];
-      if (draft.index === "new") lines.push(candidate);
-      else lines[draft.index] = candidate;
+      const built = JSON.parse(candidateKey) as QuoteLineInput[];
+      const lines = [...record.input.lines.filter((_, i) => !draft.indexes.includes(i)), ...built];
       setPreviewing(true);
       fetch("/api/admin/quote", {
         method: "POST",
@@ -997,12 +1109,13 @@ function LineEditor({
           if (!alive) return;
           if (!r.ok || !d?.quote) {
             setPreview(null);
-            setProblem(d?.error ?? "Couldn't price this line.");
+            setProblem(d?.error ?? "Couldn't price this line item.");
             return;
           }
-          const q = d.quote as ComputedQuote;
+          const byId: Record<string, QuoteLineResult> = {};
+          for (const l of (d.quote as ComputedQuote).lines) if (l.lineId) byId[l.lineId] = l;
           setProblem(null);
-          setPreview({ quote: q, line: q.lines.find((l) => l.lineId === candidate.lineId) });
+          setPreview(byId);
         })
         .catch(() => alive && setPreview(null))
         .finally(() => alive && setPreviewing(false));
@@ -1011,212 +1124,70 @@ function LineEditor({
       alive = false;
       clearTimeout(t);
     };
-    // candidateKey stands in for candidate (a fresh object each render).
+    // candidateKey carries everything that affects the price.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [candidateKey, record.input, draft.index]);
+  }, [candidateKey, record.input]);
 
-  const shown = ready ? preview?.line : undefined;
-  const priceBySize = new Map((shown?.sizes ?? []).map((s) => [s.size, s] as const));
-  const image = color?.imageUrl ? productPreviewImageUrl(color.imageUrl, color.imageFallbackUrl) : null;
+  const shown = ready ? preview : null;
+  const lineTotal = shown ? draft.styles.reduce((n, s) => n + (shown[s.lineId]?.subtotal ?? 0), 0) : null;
+  const decoEach = shown ? draft.styles.map((s) => shown[s.lineId]?.sizes[0]?.decorationUnitPrice).find((v) => typeof v === "number") : undefined;
 
-  function chooseProduct(r: ManualQuoteSearchResult) {
-    setProduct(null);
-    setProductState("loading");
-    setPreview(null);
-    setDraft({ ...draft, styleNumber: r.styleNumber, productLabel: r.name, colorName: "", qty: {} });
-    setQuery("");
-    setResults([]);
-  }
+  const setStyle = (uid: string, patch: Partial<StyleDraft>) =>
+    setDraft({ ...draft, styles: draft.styles.map((s) => (s.uid === uid ? { ...s, ...patch } : s)) });
 
   return (
-    <section aria-label={draft.index === "new" ? "New line item" : "Edit line item"} className="rounded-2xl border-2 border-admin-accent/40 bg-admin-card p-4 shadow-sm">
+    <section aria-label={draft.indexes.length === 0 ? "New line item" : "Edit line item"} className="rounded-2xl border-2 border-admin-accent/40 bg-admin-card p-4 shadow-sm">
       <div className="grid gap-3 md:grid-cols-12">
-        <div className="md:col-span-3">
+        <div className="md:col-span-4">
           <label className={labelCls} htmlFor="qf-deco">Decoration</label>
-          <select
-            id="qf-deco"
-            className={fieldCls}
-            value={draft.decorationId}
-            onChange={(e) => setDraft({ ...draft, decorationId: e.target.value, priceColumnId: "" })}
-          >
+          <select id="qf-deco" className={fieldCls} value={draft.decorationId} onChange={(e) => setDraft({ ...draft, decorationId: e.target.value, priceColumnId: "" })}>
             <option value="">None — garment only</option>
             {decorations.map((d) => (
               <option key={d.id} value={d.id}>{d.label}</option>
             ))}
           </select>
         </div>
-        <div className="md:col-span-2">
-          <label className={labelCls} htmlFor="qf-catalog">Catalog</label>
-          <select
-            id="qf-catalog"
-            className={fieldCls}
-            value={draft.catalog}
-            onChange={(e) => {
-              setProduct(null);
-              setResults([]);
-              setPreview(null);
-              setDraft({ ...draft, catalog: e.target.value as Catalog, styleNumber: "", productLabel: "", colorName: "", qty: {} });
-            }}
-          >
-            {CATALOGS.map((c) => (
-              <option key={c.id} value={c.id}>{c.label}</option>
-            ))}
-          </select>
-        </div>
-        <div className="md:col-span-4 relative">
-          <label className={labelCls} htmlFor="qf-product">Product</label>
-          {style ? (
-            <div className="flex items-center justify-between gap-2 rounded-lg border border-admin-ink/20 px-3 py-2">
-              <span className="text-sm text-admin-ink truncate">{product?.productName ?? draft.productLabel}</span>
-              <button
-                className="text-sm text-admin-accent underline shrink-0"
-                onClick={() => {
-                  setProduct(null);
-                  setPreview(null);
-                  setDraft({ ...draft, styleNumber: "", productLabel: "", colorName: "", qty: {} });
-                }}
-              >
-                Change
-              </button>
-            </div>
-          ) : (
-            <>
-              <input
-                id="qf-product"
-                className={fieldCls}
-                placeholder="Style number or name, e.g. PC55"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                autoComplete="off"
-                autoFocus
-              />
-              {query.trim().length >= 2 && (
-                <ul className="absolute left-0 right-0 z-10 mt-1 max-h-72 overflow-y-auto rounded-lg border border-admin-ink/15 bg-admin-card shadow-lg">
-                  {searching && results.length === 0 && <li className="px-3 py-2 text-sm text-admin-ink/70">Searching…</li>}
-                  {!searching && results.length === 0 && <li className="px-3 py-2 text-sm text-admin-ink/70">No products match that.</li>}
-                  {results.map((r) => (
-                    <li key={r.styleNumber}>
-                      <button className="w-full text-left px-3 py-2 hover:bg-admin-ink/5" onClick={() => chooseProduct(r)}>
-                        <span className="block text-sm text-admin-ink">{r.name}</span>
-                        <span className="block text-xs text-admin-ink/70">{[r.brand, r.styleNumber].filter(Boolean).join(" · ")}</span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </>
-          )}
-        </div>
-        <div className="md:col-span-3">
-          <label className={labelCls} htmlFor="qf-color">Color</label>
-          <select
-            id="qf-color"
-            className={fieldCls}
-            value={draft.colorName}
-            disabled={!product}
-            onChange={(e) => {
-              setPreview(null);
-              setDraft({ ...draft, colorName: e.target.value });
-            }}
-          >
-            <option value="">{!style ? "Pick a product first" : product ? "Choose a color…" : productState === "missing" ? "No colors found" : "Loading colors…"}</option>
-            {product?.colors.map((c) => (
-              <option key={c.colorName} value={c.colorName}>{c.colorName}</option>
-            ))}
-          </select>
+        {columns.length > 0 && (
+          <div className="md:col-span-3">
+            <label className={labelCls} htmlFor="qf-column">Locations or size</label>
+            <select id="qf-column" className={fieldCls} value={draft.priceColumnId} onChange={(e) => setDraft({ ...draft, priceColumnId: e.target.value })}>
+              <option value="">Choose…</option>
+              {columns.map((c) => (
+                <option key={c.id} value={c.id}>{c.label}</option>
+              ))}
+            </select>
+          </div>
+        )}
+        <div className={columns.length > 0 ? "md:col-span-5" : "md:col-span-8"}>
+          <label className={labelCls} htmlFor="qf-details">Location details (optional)</label>
+          <input id="qf-details" className={fieldCls} placeholder="e.g. front center and full back" value={draft.personalization} onChange={(e) => setDraft({ ...draft, personalization: e.target.value })} />
         </div>
       </div>
 
-      {productState === "missing" && style && (
-        <p className="mt-3 text-sm text-red-700">Couldn&rsquo;t load {style} from this catalog. Try another catalog, or use the classic builder for this item.</p>
-      )}
-
-      {color && (
-        <div className="mt-4 flex flex-col lg:flex-row gap-4">
-          <div className="h-20 w-20 shrink-0 rounded-lg bg-admin-ink/5 overflow-hidden">
-            {image && (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img src={image} alt="" className="h-full w-full object-contain" />
-            )}
-          </div>
-          <div className="overflow-x-auto">
-            <table className="text-sm text-admin-ink border-collapse">
-              <tbody>
-                <tr>
-                  <th scope="row" className="pr-3 py-1.5 text-left text-xs font-medium text-admin-ink/60 whitespace-nowrap">Size</th>
-                  {sizeRows.map((s) => (
-                    <th key={s.name} scope="col" className="px-2 py-1.5 text-center font-semibold border border-admin-ink/10 bg-admin-ink/5 min-w-16">{s.name}</th>
-                  ))}
-                  <th scope="col" className="px-3 py-1.5 text-center font-semibold border border-admin-ink/10 bg-admin-ink/5">Total</th>
-                </tr>
-                <tr>
-                  <th scope="row" className="pr-3 py-1.5 text-left text-xs font-medium text-admin-ink/60 whitespace-nowrap">Quantity</th>
-                  {sizeRows.map((s) => (
-                    <td key={s.name} className="p-1 border border-admin-ink/10">
-                      <input
-                        aria-label={`Quantity, size ${s.name}`}
-                        inputMode="numeric"
-                        className="w-16 rounded-md border border-admin-ink/20 px-2 py-1.5 text-center text-sm focus:outline-none focus:ring-2 focus:ring-admin-accent/40"
-                        value={draft.qty[s.name] ?? ""}
-                        placeholder="0"
-                        onChange={(e) => setDraft({ ...draft, qty: { ...draft.qty, [s.name]: e.target.value.replace(/[^0-9]/g, "") } })}
-                      />
-                    </td>
-                  ))}
-                  <td className="px-3 py-1.5 text-center font-semibold border border-admin-ink/10">{totalQty}</td>
-                </tr>
-                <tr>
-                  <th scope="row" className="pr-3 py-1.5 text-left text-xs font-medium text-admin-ink/60 whitespace-nowrap">Garment price</th>
-                  {sizeRows.map((s) => (
-                    <td key={s.name} className="px-2 py-1.5 text-center border border-admin-ink/10">{s.price.toFixed(2)}</td>
-                  ))}
-                  <td className="border border-admin-ink/10" />
-                </tr>
-                <tr>
-                  <th scope="row" className="pr-3 py-1.5 text-left text-xs font-medium text-admin-ink/60 whitespace-nowrap">Price each</th>
-                  {sizeRows.map((s) => {
-                    const p = priceBySize.get(s.name);
-                    return (
-                      <td key={s.name} className="px-2 py-1.5 text-center border border-admin-ink/10 font-medium">{p ? p.unitPrice.toFixed(2) : "—"}</td>
-                    );
-                  })}
-                  <td className="px-3 py-1.5 text-center font-semibold border border-admin-ink/10">{shown ? money(shown.subtotal) : "—"}</td>
-                </tr>
-                <tr>
-                  <th scope="row" className="pr-3 py-1.5 text-left text-xs font-medium text-admin-ink/60 whitespace-nowrap">In stock</th>
-                  {sizeRows.map((s) => (
-                    <td key={s.name} className="px-2 py-1.5 text-center border border-admin-ink/10 text-xs text-admin-ink/70">{typeof s.inventory === "number" ? s.inventory : "—"}</td>
-                  ))}
-                  <td className="border border-admin-ink/10" />
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      <div className="mt-4 rounded-xl border border-admin-ink/10 p-3">
-        <h3 className="text-sm font-semibold text-admin-ink mb-2">Location</h3>
-        <div className="grid gap-3 md:grid-cols-3">
-          <div>
-            <p className={labelCls}>Decoration</p>
-            <p className="text-sm text-admin-ink py-2">{decoration?.label ?? "No decoration"}</p>
-          </div>
-          {columns.length > 0 && (
-            <div>
-              <label className={labelCls} htmlFor="qf-column">Locations or size</label>
-              <select id="qf-column" className={fieldCls} value={draft.priceColumnId} onChange={(e) => setDraft({ ...draft, priceColumnId: e.target.value })}>
-                <option value="">Choose…</option>
-                {columns.map((c) => (
-                  <option key={c.id} value={c.id}>{c.label}</option>
-                ))}
-              </select>
-            </div>
-          )}
-          <div className={columns.length > 0 ? "" : "md:col-span-2"}>
-            <label className={labelCls} htmlFor="qf-details">Location details (optional)</label>
-            <input id="qf-details" className={fieldCls} placeholder="e.g. front center and full back" value={draft.personalization} onChange={(e) => setDraft({ ...draft, personalization: e.target.value })} />
-          </div>
+      <div className="mt-4 space-y-3">
+        {draft.styles.map((s, i) => (
+          <StyleEditor
+            key={s.uid}
+            index={i}
+            style={s}
+            product={productFor(s)}
+            result={shown?.[s.lineId]}
+            autoFocus={draft.styles.length === 1 || i === draft.styles.length - 1}
+            canDelete={draft.styles.length > 1}
+            onChange={(patch) => setStyle(s.uid, patch)}
+            onCopy={() => {
+              // Same garment at catalog pricing, with no quantities yet.
+              const copy: StyleDraft = { ...s, uid: newLineId(), lineId: newLineId(), original: undefined, qty: {}, cost: {}, markup: {}, showMore: false };
+              const at = draft.styles.findIndex((x) => x.uid === s.uid);
+              setDraft({ ...draft, styles: [...draft.styles.slice(0, at + 1), copy, ...draft.styles.slice(at + 1)] });
+            }}
+            onDelete={() => setDraft({ ...draft, styles: draft.styles.filter((x) => x.uid !== s.uid) })}
+          />
+        ))}
+        <div className="flex justify-end">
+          <button className="text-sm font-medium text-admin-accent hover:underline" onClick={() => setDraft({ ...draft, styles: [...draft.styles, blankStyle()] })}>
+            + Add style
+          </button>
         </div>
       </div>
 
@@ -1228,11 +1199,11 @@ function LineEditor({
           </div>
           <div>
             <dt className="text-xs text-admin-ink/60">Decoration each</dt>
-            <dd className="font-semibold text-admin-ink">{shown?.sizes[0] ? money(shown.sizes[0].decorationUnitPrice) : "—"}</dd>
+            <dd className="font-semibold text-admin-ink">{typeof decoEach === "number" ? money(decoEach) : "—"}</dd>
           </div>
           <div>
             <dt className="text-xs text-admin-ink/60">Line total</dt>
-            <dd className="font-semibold text-admin-ink">{shown ? money(shown.subtotal) : previewing ? "Pricing…" : "—"}</dd>
+            <dd className="font-semibold text-admin-ink">{lineTotal !== null ? money(lineTotal) : previewing ? "Pricing…" : "—"}</dd>
           </div>
           <label className="flex items-center gap-2 text-sm text-admin-ink">
             <input type="checkbox" className="h-4 w-4" checked={draft.taxable} onChange={(e) => setDraft({ ...draft, taxable: e.target.checked })} />
@@ -1241,16 +1212,286 @@ function LineEditor({
         </dl>
         <div className="flex items-center gap-2">
           <button className={ghostBtn} onClick={onCancel} disabled={saving}>Cancel</button>
-          <button className={primaryBtn} disabled={!ready || saving} onClick={() => onSave(draft, sizeOrder)}>
+          <button className={primaryBtn} disabled={!ready || saving} onClick={() => onSave(draft, JSON.parse(sizeOrdersKey) as Record<string, string[]>)}>
             {saving ? "Saving…" : "Save line item"}
           </button>
         </div>
       </div>
       {problem && <p role="alert" className="mt-2 text-sm text-red-700">{problem}</p>}
-      {!ready && style && draft.colorName && (
-        <p className="mt-2 text-xs text-admin-ink/70">{needsColumn ? "Choose the locations or size for this decoration to see the price." : "Enter a quantity for at least one size."}</p>
+      {!ready && draft.styles.some((s) => s.styleNumber) && (
+        <p className="mt-2 text-xs text-admin-ink/70">
+          {needsColumn
+            ? "Choose the locations or size for this decoration to see the price."
+            : unfinished
+              ? "Finish each style: pick its product and color, or delete the style."
+              : "Enter a quantity for at least one size."}
+        </p>
       )}
     </section>
+  );
+}
+
+// One garment inside the line item: catalog → product → color, then its size grid.
+function StyleEditor({
+  index,
+  style,
+  product,
+  result,
+  autoFocus,
+  canDelete,
+  onChange,
+  onCopy,
+  onDelete,
+}: {
+  index: number;
+  style: StyleDraft;
+  product?: ProductEntry;
+  result?: QuoteLineResult;
+  autoFocus: boolean;
+  canDelete: boolean;
+  onChange: (patch: Partial<StyleDraft>) => void;
+  onCopy: () => void;
+  onDelete: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState<ManualQuoteSearchResult[]>([]);
+  const [searching, setSearching] = useState(false);
+  const id = `qf-s${index}`;
+
+  useEffect(() => {
+    const q = query.trim();
+    if (q.length < 2) return;
+    let alive = true;
+    const t = setTimeout(() => {
+      setSearching(true);
+      fetch(`/api/admin/quote/search-products?q=${encodeURIComponent(q)}&catalog=${style.catalog}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => alive && setResults((d?.results as ManualQuoteSearchResult[]) ?? []))
+        .catch(() => alive && setResults([]))
+        .finally(() => alive && setSearching(false));
+    }, 300);
+    return () => {
+      alive = false;
+      clearTimeout(t);
+    };
+  }, [query, style.catalog]);
+
+  const loaded = product && product !== "missing" ? product : null;
+  const color = loaded?.colors.find((c) => c.colorName === style.colorName);
+  const sizeRows = color?.sizes ?? [];
+  const totalQty = Object.values(style.qty).reduce((n, v) => n + Math.max(0, Math.floor(Number(v) || 0)), 0);
+  const priced = new Map((result?.sizes ?? []).map((s) => [s.size, s] as const));
+  const image = color?.imageUrl ? productPreviewImageUrl(color.imageUrl, color.imageFallbackUrl) : null;
+  const hasOverrides = Object.values(style.cost).some((v) => v.trim() !== "") || Object.values(style.markup).some((v) => v.trim() !== "");
+  const cellInput = "w-16 rounded-md border border-admin-ink/20 px-2 py-1.5 text-center text-sm focus:outline-none focus:ring-2 focus:ring-admin-accent/40";
+  const rowLabel = "pr-3 py-1.5 text-left text-xs font-medium text-admin-ink/60 whitespace-nowrap";
+  const cell = "px-2 py-1.5 text-center border border-admin-ink/10";
+
+  // Garment price for a size: the server's number once priced, else an estimate.
+  const garmentPrice = (s: (typeof sizeRows)[number]): number => {
+    const p = priced.get(s.name);
+    if (p) return p.garmentUnitPrice;
+    const c = num(style.cost[s.name]);
+    const m = num(style.markup[s.name]);
+    if (c === null && m === null) return s.price;
+    return (c ?? s.cost) * (1 + (m ?? s.markupPercent) / 100);
+  };
+
+  return (
+    <div className="rounded-xl border border-admin-ink/10 p-3">
+      <div className="grid gap-3 md:grid-cols-12">
+        <div className="md:col-span-3">
+          <label className={labelCls} htmlFor={`${id}-catalog`}>Catalog</label>
+          <select
+            id={`${id}-catalog`}
+            className={fieldCls}
+            value={style.catalog}
+            onChange={(e) => {
+              setResults([]);
+              onChange({ catalog: e.target.value as Catalog, styleNumber: "", productLabel: "", colorName: "", qty: {}, cost: {}, markup: {} });
+            }}
+          >
+            {CATALOGS.map((c) => (
+              <option key={c.id} value={c.id}>{c.label}</option>
+            ))}
+          </select>
+        </div>
+        <div className="md:col-span-5 relative">
+          <label className={labelCls} htmlFor={`${id}-product`}>Product</label>
+          {style.styleNumber ? (
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-admin-ink/20 px-3 py-2">
+              <span className="text-sm text-admin-ink truncate">{loaded?.productName ?? style.productLabel}</span>
+              <button className="text-sm text-admin-accent underline shrink-0" onClick={() => onChange({ styleNumber: "", productLabel: "", colorName: "", qty: {}, cost: {}, markup: {} })}>
+                Change
+              </button>
+            </div>
+          ) : (
+            <>
+              <input
+                id={`${id}-product`}
+                className={fieldCls}
+                placeholder="Style number or name, e.g. PC55"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                autoComplete="off"
+                autoFocus={autoFocus}
+              />
+              {query.trim().length >= 2 && (
+                <ul className="absolute left-0 right-0 z-10 mt-1 max-h-72 overflow-y-auto rounded-lg border border-admin-ink/15 bg-admin-card shadow-lg">
+                  {searching && results.length === 0 && <li className="px-3 py-2 text-sm text-admin-ink/70">Searching…</li>}
+                  {!searching && results.length === 0 && <li className="px-3 py-2 text-sm text-admin-ink/70">No products match that.</li>}
+                  {results.map((r) => (
+                    <li key={r.styleNumber}>
+                      <button
+                        className="w-full text-left px-3 py-2 hover:bg-admin-ink/5"
+                        onClick={() => {
+                          onChange({ styleNumber: r.styleNumber, productLabel: r.name, colorName: "", qty: {}, cost: {}, markup: {} });
+                          setQuery("");
+                          setResults([]);
+                        }}
+                      >
+                        <span className="block text-sm text-admin-ink">{r.name}</span>
+                        <span className="block text-xs text-admin-ink/70">{[r.brand, r.styleNumber].filter(Boolean).join(" · ")}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
+          )}
+        </div>
+        <div className="md:col-span-4">
+          <label className={labelCls} htmlFor={`${id}-color`}>Color</label>
+          <select id={`${id}-color`} className={fieldCls} value={style.colorName} disabled={!loaded} onChange={(e) => onChange({ colorName: e.target.value })}>
+            <option value="">{!style.styleNumber ? "Pick a product first" : loaded ? "Choose a color…" : product === "missing" ? "No colors found" : "Loading colors…"}</option>
+            {loaded?.colors.map((c) => (
+              <option key={c.colorName} value={c.colorName}>{c.colorName}</option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {product === "missing" && (
+        <p className="mt-3 text-sm text-red-700">Couldn&rsquo;t load {style.styleNumber} from this catalog. Try another catalog, or use the classic builder for this item.</p>
+      )}
+
+      {color && (
+        <div className="mt-3 flex flex-col lg:flex-row gap-4">
+          <div className="h-20 w-20 shrink-0 rounded-lg bg-admin-ink/5 overflow-hidden">
+            {image && (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={image} alt="" className="h-full w-full object-contain" />
+            )}
+          </div>
+          <div className="overflow-x-auto">
+            <table className="text-sm text-admin-ink border-collapse">
+              <tbody>
+                <tr>
+                  <th scope="row" className={rowLabel}>Size</th>
+                  {sizeRows.map((s) => (
+                    <th key={s.name} scope="col" className="px-2 py-1.5 text-center font-semibold border border-admin-ink/10 bg-admin-ink/5 min-w-16">{s.name}</th>
+                  ))}
+                  <th scope="col" className="px-3 py-1.5 text-center font-semibold border border-admin-ink/10 bg-admin-ink/5">Total</th>
+                </tr>
+                <tr>
+                  <th scope="row" className={rowLabel}>Quantity</th>
+                  {sizeRows.map((s) => (
+                    <td key={s.name} className="p-1 border border-admin-ink/10">
+                      <input
+                        aria-label={`Quantity, size ${s.name}, style ${index + 1}`}
+                        inputMode="numeric"
+                        className={cellInput}
+                        value={style.qty[s.name] ?? ""}
+                        placeholder="0"
+                        onChange={(e) => onChange({ qty: { ...style.qty, [s.name]: e.target.value.replace(/[^0-9]/g, "") } })}
+                      />
+                    </td>
+                  ))}
+                  <td className="px-3 py-1.5 text-center font-semibold border border-admin-ink/10">{totalQty}</td>
+                </tr>
+                {style.showMore && (
+                  <>
+                    <tr>
+                      <th scope="row" className={rowLabel}>Item cost</th>
+                      {sizeRows.map((s) => (
+                        <td key={s.name} className="p-1 border border-admin-ink/10">
+                          <input
+                            aria-label={`Item cost, size ${s.name}, style ${index + 1}`}
+                            inputMode="decimal"
+                            className={cellInput}
+                            value={style.cost[s.name] ?? ""}
+                            placeholder={s.cost.toFixed(2)}
+                            onChange={(e) => onChange({ cost: { ...style.cost, [s.name]: e.target.value.replace(/[^0-9.]/g, "") } })}
+                          />
+                        </td>
+                      ))}
+                      <td className="border border-admin-ink/10" />
+                    </tr>
+                    <tr>
+                      <th scope="row" className={rowLabel}>Item markup (%)</th>
+                      {sizeRows.map((s) => (
+                        <td key={s.name} className="p-1 border border-admin-ink/10">
+                          <input
+                            aria-label={`Item markup percent, size ${s.name}, style ${index + 1}`}
+                            inputMode="decimal"
+                            className={cellInput}
+                            value={style.markup[s.name] ?? ""}
+                            placeholder={String(Math.round(s.markupPercent * 100) / 100)}
+                            onChange={(e) => onChange({ markup: { ...style.markup, [s.name]: e.target.value.replace(/[^0-9.]/g, "") } })}
+                          />
+                        </td>
+                      ))}
+                      <td className="border border-admin-ink/10" />
+                    </tr>
+                  </>
+                )}
+                <tr>
+                  <th scope="row" className={rowLabel}>Item price</th>
+                  {sizeRows.map((s) => (
+                    <td key={s.name} className={cell}>{garmentPrice(s).toFixed(2)}</td>
+                  ))}
+                  <td className="border border-admin-ink/10" />
+                </tr>
+                <tr>
+                  <th scope="row" className={rowLabel}>Price each</th>
+                  {sizeRows.map((s) => {
+                    const p = priced.get(s.name);
+                    return <td key={s.name} className={`${cell} font-medium`}>{p ? p.unitPrice.toFixed(2) : "—"}</td>;
+                  })}
+                  <td className="px-3 py-1.5 text-center font-semibold border border-admin-ink/10">{result ? money(result.subtotal) : "—"}</td>
+                </tr>
+                <tr>
+                  <th scope="row" className={rowLabel}>In stock</th>
+                  {sizeRows.map((s) => (
+                    <td key={s.name} className={`${cell} text-xs text-admin-ink/70`}>{typeof s.inventory === "number" ? s.inventory : "—"}</td>
+                  ))}
+                  <td className="border border-admin-ink/10" />
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      <div className="mt-3 flex flex-wrap items-center justify-end gap-x-5 gap-y-2 text-sm">
+        {color && (
+          <button className="font-medium text-admin-accent hover:underline" aria-expanded={style.showMore} onClick={() => onChange({ showMore: !style.showMore })}>
+            {style.showMore ? "Show less" : "Show more (cost and markup)"}
+          </button>
+        )}
+        {hasOverrides && (
+          <button className="font-medium text-red-700 hover:underline" onClick={() => onChange({ cost: {}, markup: {} })}>
+            Revert to catalog pricing
+          </button>
+        )}
+        {style.styleNumber && (
+          <button className="font-medium text-admin-accent hover:underline" onClick={onCopy}>Copy style</button>
+        )}
+        {canDelete && (
+          <button className="font-medium text-red-700 hover:underline" onClick={onDelete}>Delete style</button>
+        )}
+      </div>
+    </div>
   );
 }
 
