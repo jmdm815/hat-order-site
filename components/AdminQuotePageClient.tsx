@@ -126,6 +126,15 @@ export default function AdminQuotePageClient({ quoteId, createAs = "quote", init
             )}
           </div>
           {record && (
+            <Link
+              href={`/admin/quote-flow/${record.id}`}
+              title="Open this same record in the step-by-step quote flow"
+              className="shrink-0 ml-auto px-4 py-2 rounded-xl text-sm border border-admin-ink/20 text-admin-ink hover:bg-admin-ink/5"
+            >
+              Open in new flow
+            </Link>
+          )}
+          {record && (
             <button
               onClick={() => setPaymentOpen(true)}
               title="Record a payment taken outside this site (ShopVox, cash, check, Zelle…) or see payment history"
