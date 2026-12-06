@@ -1,84 +1,74 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getSalesUser } from "@/lib/sales-auth";
-import { DEMO_QUOTES, customerTotal, money } from "@/lib/sales-demo-data";
-import SalesSignOut from "@/components/sales/SalesSignOut";
+import { listTestRecords } from "@/lib/sales-test-store";
+import SalesShell from "@/components/sales/SalesShell";
 
 export const metadata = { title: "JM Media Sales" };
 
-const statusStyle: Record<string, string> = {
-  Draft: "bg-slate-100 text-slate-700",
-  Sent: "bg-blue-50 text-blue-800",
-  Accepted: "bg-green-50 text-green-800",
-  Paid: "bg-green-50 text-green-800",
-  Unpaid: "bg-amber-50 text-amber-800",
-};
+function money(n: number) {
+  return "$" + n.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
 
-export default async function SalesDashboard({
-  searchParams,
-}: {
-  searchParams: Promise<{ tab?: string }>;
-}) {
+export default async function SalesHome({ searchParams }: { searchParams: Promise<{ tab?: string }> }) {
   const user = await getSalesUser();
   if (!user) redirect("/sales/login");
   const { tab } = await searchParams;
-  const kind = tab === "invoices" ? "invoice" : "quote";
-  const list = DEMO_QUOTES.filter((q) => q.kind === kind);
+  const invoices = tab === "invoices";
+  const records = (await listTestRecords(user.repId)).filter((r) =>
+    invoices ? r.status === "invoice" : r.status === "quote"
+  );
 
   return (
-    <main className="flex-1 w-full max-w-4xl mx-auto p-5 sm:p-8 flex flex-col gap-5">
-      <header className="flex items-start justify-between gap-4">
-        <div>
-          <div className="text-sm text-slate-500">JM Media Sales · {user.name} ({user.repId})</div>
-          <h1 className="text-2xl font-bold">Dashboard</h1>
+    <SalesShell active={invoices ? "invoices" : "quotes"} repName={user.name}>
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
+        <h1 className="text-2xl sm:text-[28px] font-bold text-admin-ink leading-tight">
+          {invoices ? "Invoices" : "Quotes"}
+        </h1>
+        <Link
+          href={invoices ? "/sales/builder/new?kind=invoice" : "/sales/builder/new"}
+          className="px-4 py-2.5 rounded-xl text-sm font-semibold bg-admin-accent text-admin-accent-ink hover:bg-admin-accent-dim"
+        >
+          {invoices ? "+ New invoice" : "+ New quote"}
+        </Link>
+      </div>
+
+      {records.length === 0 ? (
+        <div className="bg-admin-card rounded-2xl border border-admin-ink/10 p-8 text-center text-admin-ink/70">
+          No test {invoices ? "invoices" : "quotes"} yet. Tap &ldquo;{invoices ? "+ New invoice" : "+ New quote"}&rdquo; to make one.
         </div>
-        <SalesSignOut />
-      </header>
-      <p className="text-sm bg-amber-50 text-amber-900 rounded-lg px-3 py-2">
-        Demo account: sample customers and sample prices only. Nothing here goes to the real admin.
-      </p>
-      <nav className="flex gap-2">
-        {[
-          { href: "/sales", label: "Quotes", on: kind === "quote" },
-          { href: "/sales?tab=invoices", label: "Invoices", on: kind === "invoice" },
-        ].map((t) => (
-          <Link
-            key={t.label}
-            href={t.href}
-            className={`px-4 py-2 rounded-lg text-sm font-semibold ${
-              t.on ? "bg-admin-accent text-white" : "bg-white text-slate-700 border border-slate-200"
-            }`}
-          >
-            {t.label}
-          </Link>
-        ))}
-      </nav>
-      <ul className="flex flex-col gap-3">
-        {list.map((q) => {
-          const pieces = q.lines.reduce((t, l) => t + l.sizes.reduce((s, z) => s + z.qty, 0), 0);
-          return (
-            <li key={q.id}>
-              <Link
-                href={`/sales/quotes/${q.id}`}
-                className="bg-white rounded-xl shadow-sm p-4 flex items-center justify-between gap-4 hover:shadow"
-              >
-                <div className="min-w-0">
-                  <div className="font-semibold">
-                    {q.id} · {q.customer}
+      ) : (
+        <ul className="bg-admin-card rounded-2xl border border-admin-ink/10 divide-y divide-admin-ink/10">
+          {records.map((r) => {
+            const number = r.status === "invoice" ? r.invoiceNumber : r.quoteNumber;
+            const pieces = r.computed.lines.reduce(
+              (t, l) => t + l.sizes.reduce((s, z) => s + z.quantity, 0),
+              0
+            );
+            return (
+              <li key={r.id}>
+                <Link href={`/sales/builder/${r.id}`} className="flex items-center justify-between gap-4 px-4 sm:px-5 py-4 hover:bg-admin-ink/[0.03]">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-admin-ink truncate">
+                      {number} · {r.computed.customerName || "No customer yet"}
+                    </div>
+                    <div className="text-sm text-admin-ink/60">
+                      {r.computed.quoteDate} · {pieces} pcs
+                      {r.linkedInvoiceNumber ? ` · converted to ${r.linkedInvoiceNumber}` : ""}
+                    </div>
                   </div>
-                  <div className="text-sm text-slate-500 truncate">
-                    {q.lines.map((l) => `${l.style} ${l.color}`).join(", ")} · {pieces} pcs · {q.date}
+                  <div className="text-right shrink-0">
+                    <div className="font-semibold text-admin-ink">{money(r.computed.grandTotal)}</div>
+                    {r.status === "invoice" && (
+                      <span className="text-xs px-2 py-0.5 rounded-full bg-amber-50 text-amber-800">Unpaid</span>
+                    )}
                   </div>
-                </div>
-                <div className="text-right shrink-0">
-                  <div className="font-semibold">{money(customerTotal(q, q.startLevel))}</div>
-                  <span className={`text-xs px-2 py-0.5 rounded-full ${statusStyle[q.status]}`}>{q.status}</span>
-                </div>
-              </Link>
-            </li>
-          );
-        })}
-      </ul>
-    </main>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </SalesShell>
   );
 }
