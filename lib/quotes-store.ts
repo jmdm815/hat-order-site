@@ -1331,14 +1331,33 @@ export function getJobFolderMockups(jobFolder: JobFolderData | undefined): JobFo
  */
 export function ensureLineIds(record: QuoteRecord): QuoteRecord {
   const inputLines = record.input.lines ?? [];
-  if (inputLines.every((l) => l.lineId)) {
+  const seen = new Set<string>();
+  const hasDuplicate = inputLines.some((l) => {
+    if (!l.lineId) return false;
+    if (seen.has(l.lineId)) return true;
+    seen.add(l.lineId);
+    return false;
+  });
+  if (!hasDuplicate && inputLines.every((l) => l.lineId)) {
     // Computed lines may still lack ids on records saved before lineId existed.
     const counted = inputLines.filter((l) => l.sizes.some((s) => s.quantity > 0));
     if (record.computed.lines.every((l, i) => l.lineId || !counted[i])) {
       if (record.computed.lines.every((l) => l.lineId)) return record;
     }
   }
-  const lines = inputLines.map((l, i) => (l.lineId ? l : { ...l, lineId: `ln-${Date.now().toString(36)}-${i}-${Math.random().toString(36).slice(2, 7)}` }));
+  // Two lines sharing one id (e.g. a style copied with its id) made the new
+  // quote flow show the first line's color and sizes on both. The first keeps
+  // the id (mock-up links point at it); later copies get a stable new one.
+  const used = new Set<string>();
+  const lines = inputLines.map((l, i) => {
+    if (l.lineId && !used.has(l.lineId)) {
+      used.add(l.lineId);
+      return l;
+    }
+    const lineId = l.lineId ? `${l.lineId}-dup${i}` : `ln-${Date.now().toString(36)}-${i}-${Math.random().toString(36).slice(2, 7)}`;
+    used.add(lineId);
+    return { ...l, lineId };
+  });
   const counted = lines.filter((l) => l.sizes.some((s) => s.quantity > 0));
   const computedLines = record.computed.lines.map((l, i) => (counted[i]?.lineId ? { ...l, lineId: counted[i].lineId } : l));
   return {

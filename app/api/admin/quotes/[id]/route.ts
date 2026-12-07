@@ -4,7 +4,7 @@ import { getDecorationTypes } from "@/lib/decoration-types-store";
 import { getSetupCharges } from "@/lib/setup-charges-store";
 import { getGarmentMarkupSettings } from "@/lib/garment-markup-store";
 import { computeQuote, isValidQuoteInput, QuoteInputError } from "@/lib/quote";
-import { deleteQuote, getQuote, updateQuoteContent, setSuggestedPaymentAmount } from "@/lib/quotes-store";
+import { deleteQuote, ensureLineIds, getQuote, updateQuoteContent, setSuggestedPaymentAmount } from "@/lib/quotes-store";
 import { loadQuoteProducts } from "@/lib/quote-products";
 
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -16,7 +16,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
   if (!record) {
     return NextResponse.json({ error: "Quote not found" }, { status: 404 });
   }
-  return NextResponse.json({ record });
+  return NextResponse.json({ record: ensureLineIds(record) });
 }
 
 // Re-price and overwrite a saved record's input/computed snapshot — used

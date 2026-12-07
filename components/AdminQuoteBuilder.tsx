@@ -1905,6 +1905,9 @@ export default function AdminQuoteBuilder({
         ...source,
         key: `${source.customerSupplied ? "cs" : source.styleNumber}-${source.colorName ?? ""}-copy-${Date.now()}`,
         sizes: source.sizes.map((s) => ({ ...s })),
+        // A copy is a new line: it must not keep the source's id, or both
+        // lines collide wherever lines are matched by id (new quote flow).
+        lineId: undefined,
       };
       const next = [...prev];
       next.splice(idx + 1, 0, copy);
@@ -1934,6 +1937,7 @@ export default function AdminQuoteBuilder({
         key: `${src.customerSupplied ? "cs" : src.styleNumber}-${src.colorName ?? ""}-li${n}-${stamp}-${k}`,
         sizes: src.sizes.map((sz) => ({ ...sz })),
         lineItem: n,
+        lineId: undefined,
       }));
       const insertAt = Math.max(...idxs) + 1;
       const next = [...prev];
