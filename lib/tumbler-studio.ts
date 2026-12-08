@@ -228,6 +228,8 @@ export type TumblerAnalysis = {
   found: boolean;
   /** Printable body of the tumbler, as fractions of the photo (0–1). */
   body: { x: number; y: number; w: number; h: number };
+  /** Where engraving is allowed: inside the body, clear of grooves, rims and the curved edges. */
+  safe: { x: number; y: number; w: number; h: number };
   tiltDeg: number;
   finish: "powder-coat" | "brushed-stainless" | "polished-stainless" | "frosted-glass" | "anodized" | "other";
   tone: "dark" | "light";
@@ -238,10 +240,16 @@ export type TumblerAnalysis = {
 const ANALYSIS_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["found", "body", "tiltDeg", "finish", "tone", "colorName", "note"],
+  required: ["found", "body", "safe", "tiltDeg", "finish", "tone", "colorName", "note"],
   properties: {
     found: { type: "boolean" },
     body: {
+      type: "object",
+      additionalProperties: false,
+      required: ["x", "y", "w", "h"],
+      properties: { x: { type: "number" }, y: { type: "number" }, w: { type: "number" }, h: { type: "number" } },
+    },
+    safe: {
       type: "object",
       additionalProperties: false,
       required: ["x", "y", "w", "h"],
@@ -260,7 +268,12 @@ export async function analyzeTumbler(photo: string): Promise<TumblerAnalysis> {
   const prompt =
     "This is a photo of a drink tumbler / cup / bottle that will be laser engraved. Find the ONE main tumbler. " +
     "Return `body`: the bounding box of the smooth engravable wall of that tumbler (exclude the lid, straw, handle and the " +
-    "tapered base), as fractions of the image width/height with x,y at the top-left corner. `tiltDeg`: how many degrees the " +
+    "tapered base), as fractions of the image width/height with x,y at the top-left corner. " +
+    "Return `safe`: the rectangle inside that wall where an engraving may go, same units. It must sit only on the smooth, plain, " +
+    "single-color wall: stay completely clear of any grooves, ribs, rings, ridges, steps, textured or grip bands (often near the " +
+    "bottom), the metal rim, the lid, the base, a handle and anything covering the cup such as fingers. Leave a margin of about " +
+    "6% of the wall height above and below, and keep it to roughly the middle 72% of the cup's width at that height (on a tapered " +
+    "cup use the narrower end), centered on the cup, because the sides curve away. `tiltDeg`: how many degrees the " +
     "tumbler leans clockwise from vertical (0 if upright). `finish`: its surface. `tone`: whether the surface is dark or light. " +
     "`colorName`: a short plain color name. `note`: one short sentence about anything that could make a mockup hard " +
     "(strong glare, hand covering it, existing logo), or an empty string. If there is no tumbler, set found=false.";
@@ -291,6 +304,11 @@ export async function analyzeTumbler(photo: string): Promise<TumblerAnalysis> {
   const a = JSON.parse(text) as TumblerAnalysis;
   const clamp = (n: number) => Math.min(1, Math.max(0, Number(n) || 0));
   a.body = { x: clamp(a.body.x), y: clamp(a.body.y), w: clamp(a.body.w), h: clamp(a.body.h) };
+  // Keep the safe area inside the body; fall back to a centered inset if it came back unusable.
+  const b = a.body;
+  const sx = Math.max(b.x, clamp(a.safe?.x)), sy = Math.max(b.y, clamp(a.safe?.y));
+  const ex = Math.min(b.x + b.w, clamp((a.safe?.x ?? 0) + (a.safe?.w ?? 0))), ey = Math.min(b.y + b.h, clamp((a.safe?.y ?? 0) + (a.safe?.h ?? 0)));
+  a.safe = ex - sx > b.w * 0.25 && ey - sy > b.h * 0.2 ? { x: sx, y: sy, w: ex - sx, h: ey - sy } : { x: b.x + b.w * 0.14, y: b.y + b.h * 0.08, w: b.w * 0.72, h: b.h * 0.84 };
   return a;
 }
 
