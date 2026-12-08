@@ -8,7 +8,7 @@ const API = (process.env.NEXT_PUBLIC_TUMBLER_API ?? "https://hat-order-site.verc
 const TOKEN_KEY = "jm-tumbler-token";
 
 type Photo = { img: HTMLImageElement; w: number; h: number; url: string };
-type Analysis = { found: boolean; body: Body; tiltDeg: number; finish: string; tone: "dark" | "light"; colorName: string; note: string };
+type Analysis = { found: boolean; body: Body; safe?: Body; tiltDeg: number; finish: string; tone: "dark" | "light"; colorName: string; note: string };
 type Account = { name: string; plan: "trial" | "paid" | "owner"; trialEnds: string | null; dailyLimit: number; rendersLeft: number; paidLimit: number; paidPrice: string };
 type Direction = "up" | "down" | "flat";
 const ANGLE: Record<Direction, number> = { up: -90, down: 90, flat: 0 };
@@ -244,7 +244,40 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
   );
   const art = useMemo(() => buildArt(current), [buildArt, current]);
 
-  const fullPlace: Place = useMemo(() => ({ ...place, angle: ANGLE[dir] + fine }), [place, dir, fine]);
+  // The engravable area for this cup. The design is always kept inside it: too big shrinks to fit, too far slides back.
+  const safe = analysis?.found && analysis.safe && photo ? analysis.safe : null;
+  const { fullPlace, limited } = useMemo(() => {
+    const angle = ANGLE[dir] + fine;
+    const p: Place = { ...place, angle };
+    if (!safe || !photo || !art) return { fullPlace: p, limited: false };
+    const rad = (angle * Math.PI) / 180;
+    const ratio = art.canvas.height / art.canvas.width;
+    // Footprint of the turned design, as fractions of the photo, per unit of size.
+    const fw = ((Math.abs(Math.cos(rad)) + ratio * Math.abs(Math.sin(rad))) * photo.h) / photo.w;
+    const fh = Math.abs(Math.sin(rad)) + ratio * Math.abs(Math.cos(rad));
+    const size = Math.min(p.size, safe.w / fw, safe.h / fh);
+    const hw = (size * fw) / 2, hh = (size * fh) / 2;
+    const cx = Math.min(safe.x + safe.w - hw, Math.max(safe.x + hw, p.cx));
+    const cy = Math.min(safe.y + safe.h - hh, Math.max(safe.y + hh, p.cy));
+    const limited = size < p.size - 1e-4 || Math.abs(cx - p.cx) > 1e-4 || Math.abs(cy - p.cy) > 1e-4;
+    return { fullPlace: { ...p, size, cx, cy }, limited };
+  }, [place, dir, fine, safe, photo, art]);
+  const shown = useRef(fullPlace);
+  shown.current = fullPlace;
+
+  // Light the safe-area outline up while the design is being moved or resized, and whenever it hits the edge.
+  const [touching, setTouching] = useState(false);
+  const placeKey = `${place.cx}|${place.cy}|${place.size}|${dir}|${fine}`;
+  const firstPlace = useRef(true);
+  useEffect(() => {
+    if (firstPlace.current) {
+      firstPlace.current = false;
+      return;
+    }
+    setTouching(true);
+    const t = setTimeout(() => setTouching(false), 1400);
+    return () => clearTimeout(t);
+  }, [placeKey]);
   const designKey = JSON.stringify([photo?.url.length, mode, current, fontId, spacing, source?.url.length, threshold, invert, fullPlace, look, strength]);
   const aiStale = !!ai && ai.key !== designKey;
 
@@ -259,9 +292,22 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
   useEffect(() => {
     const c = canvasRef.current;
     if (!c || !photo || view === "ai") return;
-    const id = requestAnimationFrame(() => draw(c, view === "original" ? null : (art?.canvas ?? null)));
+    const id = requestAnimationFrame(() => {
+      draw(c, view === "original" ? null : (art?.canvas ?? null));
+      // On-screen guide only: never part of a download or a render.
+      if (safe && view === "preview") {
+        const ctx = c.getContext("2d")!;
+        const u = Math.max(1, photo.w / 520);
+        const on = touching || limited;
+        ctx.save();
+        ctx.strokeStyle = on ? "rgba(235,52,40,0.95)" : "rgba(235,52,40,0.32)";
+        ctx.lineWidth = on ? 2.4 * u : 1.2 * u;
+        ctx.strokeRect(safe.x * photo.w, safe.y * photo.h, safe.w * photo.w, safe.h * photo.h);
+        ctx.restore();
+      }
+    });
     return () => cancelAnimationFrame(id);
-  }, [draw, art, photo, view]);
+  }, [draw, art, photo, view, safe, touching, limited]);
 
   async function onPhoto(file: File | undefined) {
     if (!file) return;
@@ -287,7 +333,8 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
         const a = (await authed("analyze", { photo: p.url })) as Analysis;
         if (a.found && a.body.w > 0.05 && a.body.h > 0.05) {
           setAnalysis(a);
-          setPlace((s) => ({ ...s, cx: a.body.x + a.body.w / 2, cy: a.body.y + a.body.h / 2, size: Math.min(0.8, a.body.h * 0.55) }));
+          const z = a.safe ?? a.body;
+          setPlace((s) => ({ ...s, cx: z.x + z.w / 2, cy: z.y + z.h / 2, size: Math.min(0.8, z.h * 0.7) }));
           setLook(a.finish === "frosted-glass" ? "frost" : a.finish.includes("stainless") ? "dark" : "steel");
           if (a.note) setMsg({ kind: "info", text: a.note });
         } else {
@@ -459,9 +506,9 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
     const dx = (e.clientX - drag.current.x) / r.width;
     const dy = (e.clientY - drag.current.y) / r.height;
     drag.current = { x: e.clientX, y: e.clientY };
-    setPlace((s) => ({ ...s, cx: Math.min(1, Math.max(0, s.cx + dx)), cy: Math.min(1, Math.max(0, s.cy + dy)) }));
+    setPlace((s) => ({ ...s, cx: Math.min(1, Math.max(0, shown.current.cx + dx)), cy: Math.min(1, Math.max(0, shown.current.cy + dy)) }));
   }
-  const nudge = (dx: number, dy: number) => setPlace((s) => ({ ...s, cx: Math.min(1, Math.max(0, s.cx + dx)), cy: Math.min(1, Math.max(0, s.cy + dy)) }));
+  const nudge = (dx: number, dy: number) => setPlace((s) => ({ ...s, cx: Math.min(1, Math.max(0, shown.current.cx + dx)), cy: Math.min(1, Math.max(0, shown.current.cy + dy)) }));
 
   const canRender = !!photo && !!art && !busy && rendersLeft !== 0;
   const missing = art && "missing" in art && art.missing?.length ? art.missing : null;
@@ -600,7 +647,7 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
 
           <section className={card}>
             <h2 className="text-lg font-bold">Placement</h2>
-            <p className={hint}>Drag the design on the photo to move it.</p>
+            <p className={hint}>Drag the design on the photo to move it.{safe ? " It stays inside the red outline, the area that can be engraved on this cup." : ""}</p>
             <div className="mt-3 grid grid-cols-3 gap-2" role="group" aria-label="Direction">
               {(
                 [
