@@ -1,0 +1,25 @@
+@import "tailwindcss";
+@import "@fontsource-variable/archivo/wdth.css";
+
+@font-face { font-family: "ts-clean"; src: url("/fonts/clean.woff") format("woff"); font-display: swap; }
+@font-face { font-family: "ts-bold"; src: url("/fonts/bold.woff") format("woff"); font-display: swap; }
+@font-face { font-family: "ts-script"; src: url("/fonts/script.woff") format("woff"); font-display: swap; }
+@font-face { font-family: "ts-hand"; src: url("/fonts/hand.woff") format("woff"); font-display: swap; }
+@font-face { font-family: "ts-serif"; src: url("/fonts/serif.woff") format("woff"); font-display: swap; }
+@font-face { font-family: "ts-block"; src: url("/fonts/block.woff") format("woff"); font-display: swap; }
+
+@theme {
+  --color-steel: #e6e9ed;
+  --color-panel: #fafbfc;
+  --color-ink: #171b21;
+  --color-muted: #586270;
+  --color-line: #cbd2da;
+  --color-laser: #2747d9;
+  --color-laser-deep: #1b34a8;
+  --font-sans: "Archivo Variable", ui-sans-serif, system-ui, sans-serif;
+}
+
+body { background: var(--color-steel); color: var(--color-ink); }
+h1, h2 { font-stretch: 86%; }
+:focus-visible { outline: 2px solid var(--color-laser); outline-offset: 2px; }
+input[type="range"] { accent-color: var(--color-laser); width: 100%; }
