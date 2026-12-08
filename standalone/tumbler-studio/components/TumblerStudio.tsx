@@ -10,6 +10,7 @@ const TOKEN_KEY = "jm-tumbler-token";
 type Photo = { img: HTMLImageElement; w: number; h: number; url: string };
 type Analysis = { found: boolean; body: Body; safe?: Body; tiltDeg: number; finish: string; tone: "dark" | "light"; colorName: string; note: string };
 type Account = { name: string; plan: "trial" | "paid" | "owner"; trialEnds: string | null; dailyLimit: number; rendersLeft: number; paidLimit: number; paidPrice: string };
+type LibraryItem = { id: string; name: string; kind: "preview" | "realistic"; createdAt: string; thumb: string };
 type Direction = "up" | "down" | "flat";
 const ANGLE: Record<Direction, number> = { up: -90, down: 90, flat: 0 };
 
@@ -166,7 +167,9 @@ function SignIn({ onDone }: { onDone: (token: string, account: Account | null) =
 function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; account: Account | null; setRendersLeft: (n: number) => void; onSignOut: () => void }) {
   const rendersLeft = account ? account.rendersLeft : null;
   const [photo, setPhoto] = useState<Photo | null>(null);
-  const [original, setOriginal] = useState<Photo | null>(null); // the customer's photo, while the clean redraw is showing
+  const [mine, setMine] = useState<Photo | null>(null); // the customer's own photo
+  const [clean, setClean] = useState<Photo | null>(null); // its AI redraw, once made; they can switch between the two for free
+  const found = useRef(new Map<string, Analysis>()); // cup analysis already done for a picture
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [finding, setFinding] = useState(false);
 
@@ -230,6 +233,84 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
     },
     [token, onSignOut, setRendersLeft],
   );
+
+  // ------------------------------------------------------------ library (saved on the account, not this device)
+  const [library, setLibrary] = useState<{ items: LibraryItem[]; max: number } | null>(null);
+  const [libBusy, setLibBusy] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState("");
+  const lib = useCallback(
+    async (method: "GET" | "DELETE", id = "") => {
+      const r = await fetch(`${API}/api/tumbler-studio/library${id ? `/${id}` : ""}`, { method, headers: { Authorization: `Bearer ${token}` } });
+      if (r.status === 401) onSignOut();
+      return r;
+    },
+    [token, onSignOut],
+  );
+  useEffect(() => {
+    let alive = true;
+    lib("GET")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => alive && j && setLibrary(j))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [lib]);
+
+  async function keep(image: string, name: string, kind: LibraryItem["kind"], quiet = false) {
+    try {
+      const j = await authed("library", { image, name, kind });
+      setLibrary(j);
+      if (!quiet) setMsg({ kind: "info", text: "Saved to your library." });
+    } catch (e) {
+      if (!quiet) setMsg({ kind: "error", text: (e as Error).message });
+    }
+  }
+  const designName = () => (mode === "text" ? current : (source?.name.replace(/\.[^.]+$/, "") ?? "Logo")) || "Mockup";
+  async function saveCurrent() {
+    if (!photo || !art) return;
+    setLibBusy("save");
+    setMsg(null);
+    const c = document.createElement("canvas");
+    const realistic = view === "ai" && !!ai && !aiStale;
+    if (realistic) {
+      const img = await loadImage(ai!.url);
+      c.width = img.naturalWidth;
+      c.height = img.naturalHeight;
+      c.getContext("2d")!.drawImage(img, 0, 0);
+    } else draw(c, art.canvas);
+    await keep(c.toDataURL("image/jpeg", 0.9), designName(), realistic ? "realistic" : "preview");
+    setLibBusy("");
+  }
+  async function downloadSaved(item: LibraryItem) {
+    setLibBusy(item.id);
+    try {
+      const r = await lib("GET", item.id);
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "That mockup couldn't be downloaded.");
+      save(await r.blob(), `${slug(item.name)}-${item.kind === "realistic" ? "realistic" : "mockup"}.jpg`);
+    } catch (e) {
+      setMsg({ kind: "error", text: e instanceof TypeError ? "Can't reach the studio right now. Check your connection and try again." : (e as Error).message });
+    } finally {
+      setLibBusy("");
+    }
+  }
+  async function deleteSaved(item: LibraryItem) {
+    if (confirmDelete !== item.id) {
+      setConfirmDelete(item.id);
+      return;
+    }
+    setConfirmDelete("");
+    setLibBusy(item.id);
+    try {
+      const r = await lib("DELETE", item.id);
+      if (r.ok) setLibrary(await r.json());
+      else throw new Error("That mockup couldn't be deleted. Please try again.");
+    } catch (e) {
+      setMsg({ kind: "error", text: e instanceof TypeError ? "Can't reach the studio right now. Check your connection and try again." : (e as Error).message });
+    } finally {
+      setLibBusy("");
+    }
+  }
 
   // Artwork for one name (or the uploaded picture).
   const buildArt = useCallback(
@@ -314,7 +395,8 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
     setMsg(null);
     try {
       const p = await preparePhoto(file);
-      setOriginal(null);
+      setMine(p);
+      setClean(null);
       await usePhoto(p);
     } catch (e) {
       setMsg({ kind: "error", text: (e as Error).message });
@@ -330,7 +412,8 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
       setView("preview");
       setFinding(true);
       try {
-        const a = (await authed("analyze", { photo: p.url })) as Analysis;
+        const a = found.current.get(p.url) ?? ((await authed("analyze", { photo: p.url })) as Analysis);
+        found.current.set(p.url, a);
         if (a.found && a.body.w > 0.05 && a.body.h > 0.05) {
           setAnalysis(a);
           const z = a.safe ?? a.body;
@@ -355,24 +438,23 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
     setBusy("cup");
     setMsg(null);
     try {
-      const keep = original ?? photo;
-      const j = await authed("redraw", { photo: keep.url });
+      const j = await authed("redraw", { photo: (mine ?? photo).url });
       const url = `data:image/jpeg;base64,${j.jpg}`;
       const img = await loadImage(url);
-      setOriginal(keep);
-      await usePhoto({ img, w: img.naturalWidth, h: img.naturalHeight, url });
+      const c: Photo = { img, w: img.naturalWidth, h: img.naturalHeight, url };
+      setClean(c);
+      await usePhoto(c);
     } catch (e) {
       setMsg({ kind: "error", text: (e as Error).message });
     } finally {
       setBusy("");
     }
   }
-  async function backToPhoto() {
-    if (!original) return;
-    const o = original;
-    setOriginal(null);
+  // Switch between the customer's photo and the clean graphic (free: nothing is redrawn).
+  async function show(p: Photo | null) {
+    if (!p || p === photo) return;
     setMsg(null);
-    await usePhoto(o);
+    await usePhoto(p);
   }
 
   async function onArtFile(file: File | undefined) {
@@ -431,6 +513,16 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
       });
       setAi({ url: `data:image/png;base64,${j.png}`, key: designKey });
       setView("ai");
+      // A realistic render costs a cup, so it is kept automatically.
+      loadImage(`data:image/png;base64,${j.png}`)
+        .then((img) => {
+          const k = document.createElement("canvas");
+          k.width = img.naturalWidth;
+          k.height = img.naturalHeight;
+          k.getContext("2d")!.drawImage(img, 0, 0);
+          return keep(k.toDataURL("image/jpeg", 0.9), designName(), "realistic", true);
+        })
+        .catch(() => {});
     } catch (e) {
       setMsg({ kind: "error", text: (e as Error).message });
     } finally {
@@ -510,6 +602,20 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
   }
   const nudge = (dx: number, dy: number) => setPlace((s) => ({ ...s, cx: Math.min(1, Math.max(0, shown.current.cx + dx)), cy: Math.min(1, Math.max(0, shown.current.cy + dy)) }));
 
+  // Snap the design to a spot in the engravable area (or the cup / photo when no area was found).
+  function snap(col: -1 | 0 | 1, row: -1 | 0 | 1) {
+    if (!photo) return;
+    const r = safe ?? (analysis?.found ? analysis.body : { x: 0.08, y: 0.08, w: 0.84, h: 0.84 });
+    const p = shown.current;
+    const rad = (p.angle * Math.PI) / 180;
+    const ratio = art ? art.canvas.height / art.canvas.width : 0.3;
+    const hw = Math.min(r.w, (p.size * (Math.abs(Math.cos(rad)) + ratio * Math.abs(Math.sin(rad))) * photo.h) / photo.w) / 2;
+    const hh = Math.min(r.h, p.size * (Math.abs(Math.sin(rad)) + ratio * Math.abs(Math.cos(rad)))) / 2;
+    const cx = col < 0 ? r.x + hw : col > 0 ? r.x + r.w - hw : r.x + r.w / 2;
+    const cy = row < 0 ? r.y + hh : row > 0 ? r.y + r.h - hh : r.y + r.h / 2;
+    setPlace((s) => ({ ...s, cx, cy }));
+  }
+
   const canRender = !!photo && !!art && !busy && rendersLeft !== 0;
   const missing = art && "missing" in art && art.missing?.length ? art.missing : null;
 
@@ -554,15 +660,24 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
                 <p className={hint}>Redraw the cup as a clean graphic on a white background: same cup, same color, no clutter.</p>
                 <div className="mt-2 flex flex-wrap gap-2">
                   <button onClick={redrawCup} disabled={!!busy || finding || rendersLeft === 0} className={btn}>
-                    {busy === "cup" ? "Redrawing, about a minute…" : original ? "Redraw it again" : "Redraw as a clean graphic"}
+                    {busy === "cup" ? "Redrawing, about a minute…" : clean ? "Redraw it again" : "Redraw as a clean graphic"}
                   </button>
-                  {original && (
-                    <button onClick={backToPhoto} disabled={!!busy || finding} className={btn}>
-                      Back to my photo
-                    </button>
-                  )}
                 </div>
                 <p className={`${hint} mt-1`}>Uses 1 AI cup.</p>
+                {clean && mine && (
+                  <div className="mt-3">
+                    <span className={label}>Showing</span>
+                    <div className="mt-1 grid grid-cols-2 gap-2" role="group" aria-label="Which cup picture">
+                      <button className={seg(photo === mine)} aria-pressed={photo === mine} disabled={!!busy || finding} onClick={() => show(mine)}>
+                        My photo
+                      </button>
+                      <button className={seg(photo === clean)} aria-pressed={photo === clean} disabled={!!busy || finding} onClick={() => show(clean)}>
+                        Clean graphic
+                      </button>
+                    </div>
+                    <p className={`${hint} mt-1`}>Switching back and forth is free.</p>
+                  </div>
+                )}
               </div>
             </section>
           )}
@@ -665,6 +780,24 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
               <Slider id="size" label="Size" min={0.04} max={0.95} step={0.005} value={place.size} onChange={(v) => setPlace((s) => ({ ...s, size: v }))} />
               <Slider id="fine" label="Tilt" min={-20} max={20} step={0.5} value={fine} onChange={setFine} suffix="°" />
               <Slider id="curve" label="Wrap around the cup" min={0} max={1.6} step={0.02} value={place.curve} onChange={(v) => setPlace((s) => ({ ...s, curve: v }))} />
+              <div className="flex items-start gap-4">
+                <div>
+                  <span className={label}>Snap to</span>
+                  <div className="mt-1 grid w-[132px] grid-cols-3 gap-1 rounded-md border border-line bg-white p-1" role="group" aria-label="Snap the design to a spot">
+                    {([-1, 0, 1] as const).flatMap((row) =>
+                      ([-1, 0, 1] as const).map((col) => {
+                        const name = row === 0 && col === 0 ? "Center" : `${row < 0 ? "Top" : row > 0 ? "Bottom" : "Middle"} ${col < 0 ? "left" : col > 0 ? "right" : "center"}`;
+                        return (
+                          <button key={name} title={name} aria-label={name} disabled={!photo || !art} onClick={() => snap(col, row)} className="grid h-10 place-items-center rounded hover:bg-steel disabled:opacity-40">
+                            <span aria-hidden className={`block rounded-full bg-ink ${row === 0 && col === 0 ? "h-3 w-3" : "h-2 w-2"}`} />
+                          </button>
+                        );
+                      }),
+                    )}
+                  </div>
+                </div>
+                <p className={`${hint} pt-6`}>The middle dot centers the design on the cup. The others put it at the top, bottom or a corner of the engravable area.</p>
+              </div>
               <div className="flex items-center gap-2">
                 <span className="text-sm font-semibold">Nudge</span>
                 <button className={btn} aria-label="Move left" onClick={() => nudge(-0.004, 0)}>←</button>
@@ -764,6 +897,9 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
                 </p>
               </div>
               <div className="mt-4 flex flex-wrap gap-2 border-t border-line pt-4">
+                <button className={btn} disabled={!photo || !art || !!libBusy} onClick={saveCurrent}>
+                  {libBusy === "save" ? "Saving…" : "Save to library"}
+                </button>
                 <button className={btn} disabled={!photo || !art} onClick={() => download("mockup")}>Save mockup</button>
                 <button className={btn} disabled={!photo || !art} onClick={() => download("proof")}>Save proof sheet</button>
                 <button className={btn} disabled={!photo || !art} onClick={() => download("artwork")}>Save artwork (PNG)</button>
@@ -777,6 +913,47 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
           </div>
         </div>
       </div>
+      <section className={`${card} mt-5`}>
+        <div className="flex items-baseline justify-between gap-3">
+          <h2 className="text-lg font-bold">Library</h2>
+          {library && library.items.length > 0 && (
+            <span className="text-sm tabular-nums text-muted">
+              {library.items.length} of {library.max}
+            </span>
+          )}
+        </div>
+        {!library ? (
+          <p className={`${hint} mt-1`}>Loading your saved mockups…</p>
+        ) : library.items.length === 0 ? (
+          <p className={`${hint} mt-1`}>Nothing saved yet. Press &quot;Save to library&quot; to keep a mockup here; realistic renders are kept automatically. Saved mockups stay with your account on any device.</p>
+        ) : (
+          <ul className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4">
+            {library.items.map((it) => (
+              <li key={it.id} className="rounded-md border border-line bg-white p-2">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={it.thumb} alt={`${it.name}, ${it.kind === "realistic" ? "realistic render" : "preview"}`} className="mx-auto h-36 w-auto max-w-full rounded-sm object-contain" />
+                <p className="mt-2 truncate text-sm font-semibold">{it.name}</p>
+                <p className="text-xs text-muted">
+                  {it.kind === "realistic" ? "Realistic" : "Preview"}, {new Date(it.createdAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })}
+                </p>
+                <div className="mt-2 flex flex-wrap gap-1">
+                  <button className="rounded border border-line px-2 py-1 text-xs font-semibold hover:border-ink disabled:opacity-50" disabled={libBusy === it.id} onClick={() => downloadSaved(it)}>
+                    Download
+                  </button>
+                  <button
+                    className={`rounded border px-2 py-1 text-xs font-semibold disabled:opacity-50 ${confirmDelete === it.id ? "border-red-700 bg-red-700 text-white" : "border-line hover:border-ink"}`}
+                    disabled={libBusy === it.id}
+                    onClick={() => deleteSaved(it)}
+                    onBlur={() => setConfirmDelete("")}
+                  >
+                    {confirmDelete === it.id ? "Delete for good?" : "Delete"}
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
     </main>
   );
 }
