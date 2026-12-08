@@ -372,3 +372,24 @@ export async function laserize(image: string, notes?: string): Promise<{ png: Bu
   const png = await sharp(rgba, { raw: { width: info.width, height: info.height, channels: 4 } }).trim().png().toBuffer();
   return { png, model: out.model };
 }
+
+// ---------------------------------------------------------------- 4. clean graphic of the cup
+/** Redraw a rough cup photo as a clean product graphic to put the engraving on. */
+/** Returns a JPEG (field is named png for consistency with the other calls). */
+export async function redrawCup(photo: string, notes?: string): Promise<{ png: Buffer; model: string }> {
+  const src = await sharp(b64(photo)).rotate().flatten({ background: "#ffffff" }).resize(1024, 1536, { fit: "contain", background: "#ffffff" }).png().toBuffer();
+  const prompt = [
+    "Redraw the ONE main drink tumbler / cup / bottle in this photo as a clean product graphic for a mockup.",
+    "Style: a clean, flat, vector-like product illustration: smooth even color, crisp edges, simple soft shading that shows it is round, a few clean highlights on metal parts. Not a photo, not a sketch, not a cartoon.",
+    "Keep the product itself exactly the same: same shape and proportions, same body color, same lid, straw, handle, rim and base, same finish (matte coating stays matte, stainless steel stays steel).",
+    "Show it standing perfectly upright, seen straight on from the front, centered, filling about 80% of the height.",
+    "Background: plain flat white, edge to edge. No table, no box, no hands, no other cups, no props, no floor shadow beyond a very faint contact shadow.",
+    "The cup must be blank: remove any logo, sticker, label, text or engraving. Do not add any text, logo, pattern or decoration.",
+    notes ? `Extra instructions: ${notes.slice(0, 300)}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  const out = await imageEdit(prompt, [{ buf: src, name: "cup.png" }], "1024x1536", "Cup redraw");
+  // JPEG keeps the reply (and later render requests) well under the request size limit.
+  return { png: await sharp(out.png).flatten({ background: "#ffffff" }).jpeg({ quality: 92 }).toBuffer(), model: out.model };
+}
