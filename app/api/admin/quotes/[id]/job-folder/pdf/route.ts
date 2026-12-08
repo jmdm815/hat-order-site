@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { mockupLabel } from "@/lib/mockup-links";
 import { isAdminAuthed } from "@/lib/admin-auth";
 import { getJobFolderMockups, getJobFolderPressSettings, getQuote } from "@/lib/quotes-store";
 import { renderJobFolderPdf, renderJobFolderPdfSections } from "@/lib/quote-pdf";
@@ -75,7 +76,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
               : undefined,
             lineItemLabel: m.lineItemLabel,
             buffer: Buffer.from(await upstream.arrayBuffer()),
-            location: m.location,
+            location: mockupLabel(m),
             caption: m.lineIds?.length
               ? record.computed.lines
                   .filter((l) => l.lineId && m.lineIds!.includes(l.lineId))

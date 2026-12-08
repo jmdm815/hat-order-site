@@ -5,6 +5,7 @@ import { v4 as uuid } from "uuid";
 import type { JobFolderMockup, JobFolderPress, QuoteRecord } from "@/lib/quotes-store";
 import type { PressPreset } from "@/lib/press-presets-store";
 import { itemPhotoUrl } from "@/lib/item-photo";
+import { LABEL_SUGGESTIONS, OTHER_LABEL, LocationSelect, MethodSelect, methodFromDecoration } from "@/components/MockupLabelFields";
 import GoogleDriveButton, { DriveIcon, pickDriveFileLocation } from "@/components/GoogleDriveButton";
 
 type Props = {
@@ -28,22 +29,6 @@ type Props = {
 // direct link (`url`) automatically — see lib/drive-location.ts.
 type EditableRow = { id: string; label: string; path: string; url?: string; appliesTo?: string[] };
 
-// Print locations offered in each row's dropdown. "Other…" reveals a text
-// box for anything not listed; a saved custom label still shows (as itself).
-const LABEL_SUGGESTIONS = [
-  "Front",
-  "Back",
-  "Left Chest",
-  "Right Chest",
-  "Left Sleeve",
-  "Right Sleeve",
-  "Nape",
-  "Hat Front",
-  "Hat Left Side",
-  "Hat Right Side",
-  "Hat Back",
-];
-const OTHER_LABEL = "__other__";
 const FOR_REFERENCE_ONLY = "For reference only";
 
 // Same label text shown to the customer for each line item (see
@@ -140,45 +125,6 @@ function openInTab(url: string, tab?: Window | null) {
 }
 const PRESS_PRESET_CUSTOM = "__custom__";
 
-// Dropdown of print locations with an "Other…" text box — used for each
-// mock-up's location label (same list as the print-file rows).
-function LocationSelect({ value, onChange, className }: { value: string; onChange: (v: string) => void; className: string }) {
-  const [otherOpen, setOtherOpen] = useState(false);
-  const isPreset = LABEL_SUGGESTIONS.includes(value);
-  const isOther = !isPreset && (value !== "" || otherOpen);
-  return (
-    <div className="flex flex-col gap-1">
-      <select
-        aria-label="Print location"
-        value={isPreset ? value : isOther ? OTHER_LABEL : ""}
-        onChange={(e) => {
-          const v = e.target.value;
-          setOtherOpen(v === OTHER_LABEL);
-          onChange(v === OTHER_LABEL ? "" : v);
-        }}
-        className={className}
-      >
-        <option value="">Location…</option>
-        {LABEL_SUGGESTIONS.map((l) => (
-          <option key={l} value={l}>
-            {l}
-          </option>
-        ))}
-        <option value={OTHER_LABEL}>Other…</option>
-      </select>
-      {isOther && (
-        <input
-          autoFocus={value === ""}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          placeholder="e.g. Front — Left Chest"
-          className={className}
-        />
-      )}
-    </div>
-  );
-}
-
 // Mirrors lib/quotes-store.ts's getJobFolderPressSettings (server-only).
 function pressFromRecord(record: QuoteRecord): JobFolderPress[] {
   const jf = record.jobFolder;
@@ -233,6 +179,7 @@ export default function AdminJobFolderModal({ record, onClose, onUpdated }: Prop
   // location and which line item it shows, then "Upload" sends it.
   const [pendingMockupFile, setPendingMockupFile] = useState<File | null>(null);
   const [pendingLocation, setPendingLocation] = useState("");
+  const [pendingMethod, setPendingMethod] = useState("");
   const [pendingLines, setPendingLines] = useState<string[]>([]);
 
   // Uploaded mock-ups + their editable labels (saved with "Save").
@@ -413,6 +360,7 @@ export default function AdminJobFolderModal({ record, onClose, onUpdated }: Prop
           mockups: mockupList.map((m) => ({
             id: m.id,
             location: m.location ?? "",
+            method: m.method ?? "",
             // Keep the readable text label in sync for older readers.
             lineItemLabel: linkedLabel(m.lines),
             lines: m.lines,
@@ -438,7 +386,7 @@ export default function AdminJobFolderModal({ record, onClose, onUpdated }: Prop
     }
   }
 
-  async function uploadMockup(file: File, lineItemLabelText: string, location = "", links: string[] = []) {
+  async function uploadMockup(file: File, lineItemLabelText: string, location = "", links: string[] = [], method = "") {
     setUploading(true);
     setMockupError(null);
     try {
@@ -446,6 +394,7 @@ export default function AdminJobFolderModal({ record, onClose, onUpdated }: Prop
       form.append("file", file);
       form.append("lineItemLabel", lineItemLabelText);
       if (location) form.append("location", location);
+      if (method) form.append("method", method);
       if (links.length) form.append("lines", JSON.stringify(links));
       const res = await fetch(`/api/admin/quotes/${record.id}/job-folder/mockup`, { method: "POST", body: form });
       const data = await res.json();
@@ -474,6 +423,7 @@ export default function AdminJobFolderModal({ record, onClose, onUpdated }: Prop
   function handleMockupFileChosen(file: File) {
     setMockupError(null);
     setPendingLines(lineOptions.length === 1 ? [lineOptions[0].token] : []);
+    setPendingMethod(lineOptions.length === 1 ? methodFromDecoration(lineOptions[0].line.decorationLabel) : "");
     // Suggest the next usual location: Front first, then Back.
     const used = mockups.map((m) => m.location);
     setPendingLocation(!used.includes("Front") ? "Front" : !used.includes("Back") ? "Back" : "");
@@ -482,7 +432,7 @@ export default function AdminJobFolderModal({ record, onClose, onUpdated }: Prop
 
   function confirmPendingMockupUpload() {
     if (!pendingMockupFile) return;
-    uploadMockup(pendingMockupFile, linkedLabel(pendingLines), pendingLocation, pendingLines);
+    uploadMockup(pendingMockupFile, linkedLabel(pendingLines), pendingLocation, pendingLines, pendingMethod);
     setPendingMockupFile(null);
   }
 
@@ -591,12 +541,21 @@ export default function AdminJobFolderModal({ record, onClose, onUpdated }: Prop
                       }}
                       className="w-full bg-admin-card border border-admin-ink/20 rounded-lg px-2 py-1 text-xs outline-none focus:border-admin-accent focus:ring-2 focus:ring-admin-accent/20"
                     />
+                    <MethodSelect
+                      value={m.method ?? ""}
+                      onChange={(v) => {
+                        setMockups((prev) => prev.map((x) => (x.id === m.id ? { ...x, method: v } : x)));
+                        markDirty();
+                      }}
+                      className="w-full bg-admin-card border border-admin-ink/20 rounded-lg px-2 py-1 text-xs outline-none focus:border-admin-accent focus:ring-2 focus:ring-admin-accent/20"
+                    />
                     {lineOptions.length > 0 && (
                       <MockupLineLinks
                         options={lineOptions.map((o) => ({ token: o.token, label: printFileLineLabel(o.line) }))}
                         selected={m.lines}
                         onChange={(lines) => {
-                          setMockups((prev) => prev.map((x) => (x.id === m.id ? { ...x, lines } : x)));
+                          const guess = m.method ? "" : methodFromDecoration(lineOptions.find((o) => o.token === lines[0])?.line.decorationLabel);
+                          setMockups((prev) => prev.map((x) => (x.id === m.id ? { ...x, lines, ...(guess ? { method: guess } : {}) } : x)));
                           markDirty();
                         }}
                       />
@@ -645,11 +604,15 @@ export default function AdminJobFolderModal({ record, onClose, onUpdated }: Prop
                 Where does <span className="font-medium text-admin-ink">{pendingMockupFile.name}</span> go?
               </p>
               <LocationSelect value={pendingLocation} onChange={setPendingLocation} className="w-full bg-admin-card border border-admin-ink/20 rounded-lg px-2 py-1 text-xs outline-none focus:border-admin-accent focus:ring-2 focus:ring-admin-accent/20" />
+              <MethodSelect value={pendingMethod} onChange={setPendingMethod} className="w-full bg-admin-card border border-admin-ink/20 rounded-lg px-2 py-1 text-xs outline-none focus:border-admin-accent focus:ring-2 focus:ring-admin-accent/20" />
               {lineOptions.length > 0 && (
                 <MockupLineLinks
                   options={lineOptions.map((o) => ({ token: o.token, label: printFileLineLabel(o.line) }))}
                   selected={pendingLines}
-                  onChange={setPendingLines}
+                  onChange={(lines) => {
+                    setPendingLines(lines);
+                    if (!pendingMethod) setPendingMethod(methodFromDecoration(lineOptions.find((o) => o.token === lines[0])?.line.decorationLabel));
+                  }}
                 />
               )}
               <div className="flex items-center gap-2">

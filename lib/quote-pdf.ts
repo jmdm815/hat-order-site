@@ -283,6 +283,9 @@ export type InvoiceMeta = {
   // Job-folder mock-ups linked to lines (lineId -> images), drawn under the
   // first line each one is linked to. See lib/mockup-links.ts.
   lineMockups?: Record<string, { id: string; buffer: Buffer; location?: string }[]>;
+  // Work order only: job-folder mock-ups not linked to any line, drawn in
+  // their own "MOCK-UPS" section after the line items.
+  unlinkedMockups?: { id: string; buffer: Buffer; location?: string }[];
   // Work order split by decoration type: which section this copy covers,
   // e.g. "Embroidery". Shown in the title bar.
   workOrderSection?: string;
@@ -590,35 +593,50 @@ export async function renderQuotePdf(
 
     // Each linked mock-up is drawn once, under the first line it belongs to.
     const drawnMockups = new Set<string>();
-    const MOCKUP_H = 78;
+    // Production copies get bigger images so the shop can read the art.
+    const MOCKUP_H = workOrder ? 150 : 78;
+    const MOCKUP_W = workOrder ? 160 : 104;
+    function drawMockupRow(imgs: { id: string; buffer: Buffer; location?: string }[], heading: string) {
+      let pending = imgs.filter((m) => !drawnMockups.has(m.id));
+      while (pending.length) {
+        if (doc.y + MOCKUP_H + 24 > doc.page.height - doc.page.margins.bottom) doc.addPage();
+        const top = doc.y;
+        doc.fillColor(GRAY).font("Helvetica-Bold").fontSize(7).text(heading, left, top);
+        let x = left;
+        const imgTop = top + 10;
+        let rowBottom = imgTop;
+        const rest: typeof pending = [];
+        for (const m of pending) {
+          if (x + MOCKUP_W > left + pageWidth) {
+            rest.push(m);
+            continue;
+          }
+          drawnMockups.add(m.id);
+          try {
+            doc.rect(x, imgTop, MOCKUP_W, MOCKUP_H).fill("#ffffff");
+            doc.strokeColor(BORDER).lineWidth(0.5).rect(x, imgTop, MOCKUP_W, MOCKUP_H).stroke();
+            doc.image(m.buffer, x + 3, imgTop + 3, { fit: [MOCKUP_W - 6, MOCKUP_H - 6], align: "center", valign: "center" });
+            if (m.location) {
+              doc
+                .fillColor(workOrder ? NAVY : GRAY)
+                .font(workOrder ? "Helvetica-Bold" : "Helvetica")
+                .fontSize(workOrder ? 8 : 6.5)
+                .text(m.location, x, imgTop + MOCKUP_H + 2, { width: MOCKUP_W, align: "center" });
+            }
+            rowBottom = Math.max(rowBottom, imgTop + MOCKUP_H + (m.location ? (workOrder ? 13 : 11) : 2));
+            x += MOCKUP_W + 8;
+          } catch (err) {
+            console.error("quote-pdf: couldn't draw mock-up", err);
+          }
+        }
+        doc.y = rowBottom + 8;
+        // Only production copies wrap extra images onto more rows.
+        pending = workOrder ? rest : [];
+      }
+    }
     function drawLineMockups(line: (typeof quote.lines)[number]) {
       const all = line.lineId ? invoiceMeta?.lineMockups?.[line.lineId] ?? [] : [];
-      const imgs = all.filter((m) => !drawnMockups.has(m.id));
-      if (imgs.length === 0) return;
-      if (doc.y + MOCKUP_H + 24 > doc.page.height - doc.page.margins.bottom) doc.addPage();
-      const top = doc.y;
-      doc.fillColor(GRAY).font("Helvetica-Bold").fontSize(7).text("MOCK-UP", left, top);
-      let x = left;
-      const imgTop = top + 10;
-      let rowBottom = imgTop;
-      for (const m of imgs) {
-        const boxW = 104;
-        if (x + boxW > left + pageWidth) break;
-        try {
-          doc.rect(x, imgTop, boxW, MOCKUP_H).fill("#ffffff");
-          doc.strokeColor(BORDER).lineWidth(0.5).rect(x, imgTop, boxW, MOCKUP_H).stroke();
-          doc.image(m.buffer, x + 3, imgTop + 3, { fit: [boxW - 6, MOCKUP_H - 6], align: "center", valign: "center" });
-          if (m.location) {
-            doc.fillColor(GRAY).font("Helvetica").fontSize(6.5).text(m.location, x, imgTop + MOCKUP_H + 2, { width: boxW, align: "center" });
-          }
-          rowBottom = Math.max(rowBottom, imgTop + MOCKUP_H + (m.location ? 11 : 2));
-          drawnMockups.add(m.id);
-          x += boxW + 8;
-        } catch (err) {
-          console.error("quote-pdf: couldn't draw mock-up", err);
-        }
-      }
-      doc.y = rowBottom + 8;
+      drawMockupRow(all, "MOCK-UP");
     }
 
     // Garment cards sit inside their numbered line item (ShopVox style):
@@ -856,6 +874,11 @@ export async function renderQuotePdf(
       }
 
       doc.moveDown(0.5);
+    }
+
+    // Work order: mock-ups that aren't linked to a line still go to production.
+    if (workOrder && invoiceMeta?.unlinkedMockups?.length) {
+      drawMockupRow(invoiceMeta.unlinkedMockups, "MOCK-UPS");
     }
 
     // --- Setup charges ----------------------------------------------------

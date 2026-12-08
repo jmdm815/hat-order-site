@@ -261,6 +261,9 @@ export type JobFolderMockup = {
   id: string;
   blobUrl: string; // private Vercel Blob URL (served via lib/item-photo.ts)
   location?: string; // print location shown as the image's pill label
+  // Decoration type for this image, e.g. "Embroidery" or "DTF Print" —
+  // shown next to the location on the work order and production sheet.
+  method?: string;
   lineItemLabel?: string; // which line item it depicts, or "For reference only" (legacy text link)
   // Quote/invoice lines this mock-up belongs to (QuoteLineInput.lineId) —
   // one mock-up can cover several lines (e.g. the same left-chest logo on
@@ -1433,7 +1436,7 @@ export function setJobFolderDetails(
   details: {
     printFiles?: JobFolderPrintFile[];
     pressSettings?: JobFolderPress[];
-    mockupLabels?: { id: string; location?: string; lineItemLabel?: string; lines?: string[]; showOnQuote?: boolean }[];
+    mockupLabels?: { id: string; location?: string; method?: string; lineItemLabel?: string; lines?: string[]; showOnQuote?: boolean }[];
   }
 ) {
   return updateJobFolder(id, (jf, record) => {
@@ -1459,6 +1462,10 @@ export function setJobFolderDetails(
             .filter((t): t is string => !!t && valid.has(t));
           updated.lineIds = [...new Set(ids)];
           if (updated.lineIds.length === 0) delete updated.lineIds;
+        }
+        if (patch.method !== undefined) {
+          if (patch.method) updated.method = patch.method;
+          else delete updated.method;
         }
         if (patch.showOnQuote !== undefined) updated.showOnQuote = patch.showOnQuote;
         return updated;
