@@ -1,0 +1,681 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { approvalSheet, artOnWhite, compose, FONTS, imageArt, loadFont, LOOKS, textArt, toBlob, type Art, type Body, type FontId, type LookId, type Place } from "@/lib/engine";
+import { makeZip } from "@/lib/zip";
+
+const API = (process.env.NEXT_PUBLIC_TUMBLER_API ?? "https://hat-order-site.vercel.app").replace(/\/$/, "");
+const TOKEN_KEY = "jm-tumbler-token";
+
+type Photo = { img: HTMLImageElement; w: number; h: number; url: string };
+type Analysis = { found: boolean; body: Body; tiltDeg: number; finish: string; tone: "dark" | "light"; colorName: string; note: string };
+type Direction = "up" | "down" | "flat";
+const ANGLE: Record<Direction, number> = { up: -90, down: 90, flat: 0 };
+
+const store = {
+  get: () => {
+    try {
+      return localStorage.getItem(TOKEN_KEY);
+    } catch {
+      return null;
+    }
+  },
+  set: (v: string | null) => {
+    try {
+      if (v) localStorage.setItem(TOKEN_KEY, v);
+      else localStorage.removeItem(TOKEN_KEY);
+    } catch {}
+  },
+};
+
+function loadImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((res, rej) => {
+    const img = new Image();
+    img.onload = () => res(img);
+    img.onerror = () => rej(new Error("That file couldn't be opened as a picture."));
+    img.src = src;
+  });
+}
+const readFile = (f: File) =>
+  new Promise<string>((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(String(r.result));
+    r.onerror = () => rej(new Error("That file couldn't be read."));
+    r.readAsDataURL(f);
+  });
+
+/** Shrink a photo so it stays quick to draw and small enough to send. */
+async function preparePhoto(file: File): Promise<Photo> {
+  const src = await loadImage(await readFile(file));
+  const k = Math.min(1, 1400 / Math.max(src.naturalWidth, src.naturalHeight));
+  const c = document.createElement("canvas");
+  c.width = Math.round(src.naturalWidth * k);
+  c.height = Math.round(src.naturalHeight * k);
+  c.getContext("2d")!.drawImage(src, 0, 0, c.width, c.height);
+  const url = c.toDataURL("image/jpeg", 0.88);
+  return { img: await loadImage(url), w: c.width, h: c.height, url };
+}
+
+function save(blob: Blob, name: string) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+const slug = (s: string) => s.trim().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "").slice(0, 40) || "design";
+
+const label = "block text-sm font-semibold text-ink";
+const hint = "text-sm text-muted";
+const card = "rounded-lg border border-line bg-panel p-4";
+const btn = "rounded-md border border-line bg-white px-3 py-2 text-sm font-semibold text-ink hover:border-ink disabled:opacity-50 disabled:hover:border-line";
+const primary = "rounded-md bg-laser px-4 py-2.5 text-sm font-semibold text-white hover:bg-laser-deep disabled:opacity-50";
+const seg = (on: boolean) => `rounded-md border px-3 py-2 text-sm font-semibold ${on ? "border-laser bg-laser text-white" : "border-line bg-white text-ink hover:border-ink"}`;
+
+// ---------------------------------------------------------------------------
+
+export default function TumblerStudio() {
+  const [token, setToken] = useState<string | null>(null);
+  const [ready, setReady] = useState(false);
+  const [left, setLeft] = useState<number | null>(null);
+
+  useEffect(() => {
+    const saved = store.get();
+    if (!saved) {
+      setReady(true);
+      return;
+    }
+    fetch(`${API}/api/tumbler-studio/login`, { headers: { Authorization: `Bearer ${saved}` } })
+      .then(async (r) => {
+        if (r.ok) {
+          setToken(saved);
+          setLeft((await r.json()).rendersLeft ?? null);
+        } else if (r.status === 401) store.set(null);
+        else setToken(saved); // service hiccup: keep the sign-in, calls will say what's wrong
+      })
+      .catch(() => setToken(saved))
+      .finally(() => setReady(true));
+  }, []);
+
+  const signOut = useCallback(() => {
+    store.set(null);
+    setToken(null);
+  }, []);
+
+  if (!ready) return <main className="min-h-dvh" />;
+  if (!token)
+    return (
+      <SignIn
+        onDone={(t, n) => {
+          store.set(t);
+          setToken(t);
+          setLeft(n);
+        }}
+      />
+    );
+  return <Studio token={token} rendersLeft={left} setRendersLeft={setLeft} onSignOut={signOut} />;
+}
+
+function SignIn({ onDone }: { onDone: (token: string, rendersLeft: number | null) => void }) {
+  const [pw, setPw] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setErr("");
+    try {
+      const r = await fetch(`${API}/api/tumbler-studio/login`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: pw }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || "Sign-in didn't work. Please try again.");
+      onDone(j.token, j.rendersLeft ?? null);
+    } catch (e2) {
+      setErr(e2 instanceof TypeError ? "Can't reach the studio right now. Check your connection and try again." : (e2 as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <main className="grid min-h-dvh place-items-center px-4">
+      <form onSubmit={submit} className="w-full max-w-sm rounded-lg border border-line bg-panel p-6">
+        <h1 className="text-2xl font-bold">Tumbler mockup studio</h1>
+        <p className={`${hint} mt-1`}>See a name or logo engraved on a cup before it&apos;s made. Enter the password JM Media gave you.</p>
+        <label htmlFor="pw" className={`${label} mt-5`}>
+          Password
+        </label>
+        <input id="pw" type="password" autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} className="mt-1 w-full rounded-md border border-line bg-white px-3 py-2 text-base" />
+        {err && (
+          <p role="alert" className="mt-2 text-sm font-semibold text-red-700">
+            {err}
+          </p>
+        )}
+        <button type="submit" disabled={busy || !pw} className={`${primary} mt-4 w-full`}>
+          {busy ? "Checking…" : "Open the studio"}
+        </button>
+      </form>
+    </main>
+  );
+}
+
+// ---------------------------------------------------------------------------
+
+function Studio({ token, rendersLeft, setRendersLeft, onSignOut }: { token: string; rendersLeft: number | null; setRendersLeft: (n: number | null) => void; onSignOut: () => void }) {
+  const [photo, setPhoto] = useState<Photo | null>(null);
+  const [analysis, setAnalysis] = useState<Analysis | null>(null);
+  const [finding, setFinding] = useState(false);
+
+  const [mode, setMode] = useState<"text" | "image">("text");
+  const [text, setText] = useState("");
+  const [active, setActive] = useState(0);
+  const [fontId, setFontId] = useState<FontId>("clean");
+  const [spacing, setSpacing] = useState(0.04);
+  const [source, setSource] = useState<{ img: HTMLImageElement; url: string; name: string } | null>(null);
+  const [threshold, setThreshold] = useState(0.55);
+  const [invert, setInvert] = useState(false);
+
+  const [dir, setDir] = useState<Direction>("up");
+  const [fine, setFine] = useState(0);
+  const [place, setPlace] = useState({ cx: 0.5, cy: 0.5, size: 0.36, curve: 1 });
+  const [look, setLook] = useState<LookId>("steel");
+  const [strength, setStrength] = useState(0.9);
+
+  const [view, setView] = useState<"preview" | "ai" | "original">("preview");
+  const [ai, setAi] = useState<{ url: string; key: string } | null>(null);
+  const [busy, setBusy] = useState<"" | "render" | "laser" | "zip">("");
+  const [msg, setMsg] = useState<{ kind: "error" | "info"; text: string } | null>(null);
+  const [fontsReady, setFontsReady] = useState(0);
+
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const fontRef = useRef(new Map<FontId, Awaited<ReturnType<typeof loadFont>>>());
+
+  const names = useMemo(() => text.split("\n").map((s) => s.trim()).filter(Boolean), [text]);
+  const current = names[Math.min(active, Math.max(0, names.length - 1))] ?? "";
+
+  useEffect(() => {
+    let alive = true;
+    loadFont(fontId)
+      .then((f) => {
+        if (!alive) return;
+        fontRef.current.set(fontId, f);
+        setFontsReady((n) => n + 1);
+      })
+      .catch(() => alive && setMsg({ kind: "error", text: "That lettering style didn't load. Check your connection and pick it again." }));
+    return () => {
+      alive = false;
+    };
+  }, [fontId]);
+
+  const authed = useCallback(
+    async (path: string, body: unknown) => {
+      let r: Response;
+      try {
+        r = await fetch(`${API}/api/tumbler-studio/${path}`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
+      } catch {
+        throw new Error("Can't reach the studio right now. Check your connection and try again.");
+      }
+      if (r.status === 401) {
+        onSignOut();
+        throw new Error("Please sign in again.");
+      }
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || "That didn't work. Please try again.");
+      if (typeof j.rendersLeft === "number") setRendersLeft(j.rendersLeft);
+      return j;
+    },
+    [token, onSignOut, setRendersLeft],
+  );
+
+  // Artwork for one name (or the uploaded picture).
+  const buildArt = useCallback(
+    (name: string): (Art & { missing?: string[] }) | null => {
+      if (mode === "image") return source ? imageArt(source.img, source.img.naturalWidth, source.img.naturalHeight, threshold, invert) : null;
+      const f = fontRef.current.get(fontId);
+      return f ? textArt(f, name, spacing) : null;
+    },
+    // fontsReady: rebuild once the chosen font arrives
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [mode, source, threshold, invert, fontId, spacing, fontsReady],
+  );
+  const art = useMemo(() => buildArt(current), [buildArt, current]);
+
+  const fullPlace: Place = useMemo(() => ({ ...place, angle: ANGLE[dir] + fine }), [place, dir, fine]);
+  const designKey = JSON.stringify([photo?.url.length, mode, current, fontId, spacing, source?.url.length, threshold, invert, fullPlace, look, strength]);
+  const aiStale = !!ai && ai.key !== designKey;
+
+  const draw = useCallback(
+    (out: HTMLCanvasElement, a: HTMLCanvasElement | null) => {
+      if (!photo) return;
+      compose(out, { photo: photo.img, width: photo.w, height: photo.h, art: a, place: fullPlace, look, strength, body: analysis?.found ? analysis.body : null, tiltDeg: analysis?.found ? analysis.tiltDeg : 0 });
+    },
+    [photo, fullPlace, look, strength, analysis],
+  );
+
+  useEffect(() => {
+    const c = canvasRef.current;
+    if (!c || !photo || view === "ai") return;
+    const id = requestAnimationFrame(() => draw(c, view === "original" ? null : (art?.canvas ?? null)));
+    return () => cancelAnimationFrame(id);
+  }, [draw, art, photo, view]);
+
+  async function onPhoto(file: File | undefined) {
+    if (!file) return;
+    setMsg(null);
+    try {
+      const p = await preparePhoto(file);
+      setPhoto(p);
+      setAnalysis(null);
+      setAi(null);
+      setView("preview");
+      setFinding(true);
+      try {
+        const a = (await authed("analyze", { photo: p.url })) as Analysis;
+        if (a.found && a.body.w > 0.05 && a.body.h > 0.05) {
+          setAnalysis(a);
+          setPlace((s) => ({ ...s, cx: a.body.x + a.body.w / 2, cy: a.body.y + a.body.h / 2, size: Math.min(0.8, a.body.h * 0.55) }));
+          setLook(a.finish === "frosted-glass" ? "frost" : a.finish.includes("stainless") ? "dark" : "steel");
+          if (a.note) setMsg({ kind: "info", text: a.note });
+        } else {
+          setMsg({ kind: "info", text: "Couldn't find the cup on its own. Drag the design into place and set the curve by hand." });
+        }
+      } catch (e) {
+        setMsg({ kind: "info", text: `${(e as Error).message} You can still place the design by hand.` });
+      } finally {
+        setFinding(false);
+      }
+    } catch (e) {
+      setMsg({ kind: "error", text: (e as Error).message });
+    }
+  }
+
+  async function onArtFile(file: File | undefined) {
+    if (!file) return;
+    setMsg(null);
+    try {
+      const url = await readFile(file);
+      setSource({ img: await loadImage(url), url, name: file.name });
+      setMode("image");
+      setDir("flat");
+      setFine(0);
+      if (analysis?.found) setPlace((s) => ({ ...s, size: Math.min(0.6, ((analysis.body.w * (photo?.w ?? 1)) / (photo?.h ?? 1)) * 0.6) }));
+    } catch (e) {
+      setMsg({ kind: "error", text: (e as Error).message });
+    }
+  }
+
+  async function laserize() {
+    if (!source) return;
+    setBusy("laser");
+    setMsg(null);
+    try {
+      const k = Math.min(1, 1024 / Math.max(source.img.naturalWidth, source.img.naturalHeight));
+      const c = document.createElement("canvas");
+      c.width = Math.round(source.img.naturalWidth * k);
+      c.height = Math.round(source.img.naturalHeight * k);
+      const ctx = c.getContext("2d")!;
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, c.width, c.height);
+      ctx.drawImage(source.img, 0, 0, c.width, c.height);
+      const j = await authed("laserize", { image: c.toDataURL("image/jpeg", 0.9) });
+      const url = `data:image/png;base64,${j.png}`;
+      setSource({ img: await loadImage(url), url, name: `${source.name.replace(/\.[^.]+$/, "")}-laser.png` });
+      setInvert(false);
+      setThreshold(0.55);
+    } catch (e) {
+      setMsg({ kind: "error", text: (e as Error).message });
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function render() {
+    if (!photo || !art) return;
+    setBusy("render");
+    setMsg(null);
+    try {
+      const c = document.createElement("canvas");
+      draw(c, art.canvas);
+      const j = await authed("render", {
+        photo: photo.url,
+        preview: c.toDataURL("image/jpeg", 0.88),
+        artwork: artOnWhite(art.canvas).toDataURL("image/png"),
+        finish: analysis?.found ? `${analysis.colorName} ${analysis.finish}` : undefined,
+        look: look === "steel" ? "the coating is removed so bare silver stainless steel shows through" : look === "frost" ? "a white frosted etch" : "a dark charcoal anneal mark on bare stainless steel",
+      });
+      setAi({ url: `data:image/png;base64,${j.png}`, key: designKey });
+      setView("ai");
+    } catch (e) {
+      setMsg({ kind: "error", text: (e as Error).message });
+    } finally {
+      setBusy("");
+    }
+  }
+
+  // ------------------------------------------------------------ downloads
+  const details = (name: string): [string, string][] => [
+    [mode === "text" ? "Text, exactly as it will be engraved" : "Artwork", mode === "text" ? name : (source?.name ?? "")],
+    ...(mode === "text" ? ([["Lettering", FONTS.find((f) => f.id === fontId)!.name]] as [string, string][]) : []),
+    ["Direction", dir === "flat" ? "Across the cup" : dir === "up" ? "Up the cup, reads bottom to top" : "Down the cup, reads top to bottom"],
+    ["Engraving", LOOKS.find((l) => l.id === look)!.label],
+    ["Date", new Date().toLocaleDateString()],
+  ];
+
+  async function filesFor(name: string, useAi: boolean): Promise<{ name: string; blob: Blob }[]> {
+    const a = buildArt(name);
+    if (!photo || !a) return [];
+    const base = mode === "text" ? slug(name) : slug(source?.name.replace(/\.[^.]+$/, "") ?? "design");
+    const c = document.createElement("canvas");
+    let mock: CanvasImageSource = c;
+    let mw = photo.w, mh = photo.h;
+    if (useAi && ai) {
+      const img = await loadImage(ai.url);
+      mock = img;
+      mw = img.naturalWidth;
+      mh = img.naturalHeight;
+      c.width = mw;
+      c.height = mh;
+      c.getContext("2d")!.drawImage(img, 0, 0);
+    } else draw(c, a.canvas);
+    const out = [
+      { name: `${base}-mockup.png`, blob: await toBlob(c) },
+      { name: `${base}-proof.png`, blob: await toBlob(approvalSheet(mock, mw, mh, details(name), "JM Media")) },
+      { name: `${base}-artwork.png`, blob: await toBlob(a.canvas) },
+    ];
+    if (a.svg) out.push({ name: `${base}-artwork.svg`, blob: new Blob([a.svg], { type: "image/svg+xml" }) });
+    return out;
+  }
+
+  async function download(kind: "mockup" | "proof" | "artwork" | "svg" | "zip") {
+    setMsg(null);
+    try {
+      if (kind === "zip") {
+        setBusy("zip");
+        const list = mode === "text" ? names : [current];
+        const files: { name: string; blob: Blob }[] = [];
+        for (const n of list) files.push(...(await filesFor(n, view === "ai" && !aiStale && n === current)));
+        if (files.length) save(await makeZip(files), `tumbler-mockups-${new Date().toISOString().slice(0, 10)}.zip`);
+        return;
+      }
+      const files = await filesFor(current, view === "ai" && !aiStale);
+      const f = files.find((x) => x.name.endsWith(kind === "svg" ? ".svg" : `-${kind}.png`));
+      if (f) save(f.blob, f.name);
+    } catch (e) {
+      setMsg({ kind: "error", text: (e as Error).message });
+    } finally {
+      setBusy("");
+    }
+  }
+
+  // ------------------------------------------------------------ drag to move
+  const drag = useRef<{ x: number; y: number } | null>(null);
+  function onPointerDown(e: React.PointerEvent<HTMLCanvasElement>) {
+    if (view !== "preview" || !art) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    drag.current = { x: e.clientX, y: e.clientY };
+  }
+  function onPointerMove(e: React.PointerEvent<HTMLCanvasElement>) {
+    if (!drag.current) return;
+    const r = e.currentTarget.getBoundingClientRect();
+    const dx = (e.clientX - drag.current.x) / r.width;
+    const dy = (e.clientY - drag.current.y) / r.height;
+    drag.current = { x: e.clientX, y: e.clientY };
+    setPlace((s) => ({ ...s, cx: Math.min(1, Math.max(0, s.cx + dx)), cy: Math.min(1, Math.max(0, s.cy + dy)) }));
+  }
+  const nudge = (dx: number, dy: number) => setPlace((s) => ({ ...s, cx: Math.min(1, Math.max(0, s.cx + dx)), cy: Math.min(1, Math.max(0, s.cy + dy)) }));
+
+  const canRender = !!photo && !!art && !busy && rendersLeft !== 0;
+  const missing = art && "missing" in art && art.missing?.length ? art.missing : null;
+
+  return (
+    <main className="mx-auto max-w-[1280px] px-4 pb-16 pt-5">
+      <header className="flex items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold leading-tight">Tumbler mockup studio</h1>
+          <p className={hint}>Laser engraving previews, one tone, no color.</p>
+        </div>
+        <button onClick={onSignOut} className={btn}>
+          Sign out
+        </button>
+      </header>
+
+      <div className="mt-5 grid gap-5 lg:grid-cols-[380px_1fr]">
+        {/* ------------------------------------------------ settings */}
+        <div className="order-2 space-y-4 lg:order-1">
+          <section className={card}>
+            <h2 className="text-lg font-bold">Cup photo</h2>
+            <p className={hint}>A straight-on photo with the cup upright works best.</p>
+            <label className={`${btn} mt-3 inline-block cursor-pointer`}>
+              {photo ? "Use a different photo" : "Choose a photo"}
+              <input type="file" accept="image/*" className="sr-only" onChange={(e) => onPhoto(e.target.files?.[0])} />
+            </label>
+            {finding && <p className={`${hint} mt-2`}>Finding the cup…</p>}
+          </section>
+
+          <section className={card}>
+            <h2 className="text-lg font-bold">What goes on it</h2>
+            <div className="mt-3 grid grid-cols-2 gap-2" role="group" aria-label="Design type">
+              <button className={seg(mode === "text")} aria-pressed={mode === "text"} onClick={() => { setMode("text"); setDir("up"); }}>
+                Text
+              </button>
+              <button className={seg(mode === "image")} aria-pressed={mode === "image"} onClick={() => { setMode("image"); setDir("flat"); }}>
+                Logo or picture
+              </button>
+            </div>
+
+            {mode === "text" ? (
+              <div className="mt-4 space-y-4">
+                <div>
+                  <label htmlFor="names" className={label}>
+                    Text
+                  </label>
+                  <textarea
+                    id="names"
+                    value={text}
+                    onChange={(e) => setText(e.target.value)}
+                    rows={3}
+                    spellCheck={false}
+                    autoCapitalize="off"
+                    autoCorrect="off"
+                    placeholder="Maria"
+                    className="mt-1 w-full rounded-md border border-line bg-white px-3 py-2 text-base"
+                  />
+                  <p className={hint}>Engraved exactly as typed, capitals and all. Put each name on its own line to make one cup per name.</p>
+                  {missing && (
+                    <p role="alert" className="mt-1 text-sm font-semibold text-red-700">
+                      This lettering style doesn&apos;t have: {missing.join(" ")}. Pick another style or remove it.
+                    </p>
+                  )}
+                </div>
+                <div>
+                  <span className={label}>Lettering style</span>
+                  <div className="mt-1 grid grid-cols-2 gap-2">
+                    {FONTS.map((f) => (
+                      <button key={f.id} onClick={() => setFontId(f.id)} aria-pressed={fontId === f.id} className={`rounded-md border bg-white px-2 pb-1.5 pt-2 text-left ${fontId === f.id ? "border-laser ring-2 ring-laser" : "border-line hover:border-ink"}`}>
+                        <span className="block truncate text-2xl leading-8 text-ink" style={{ fontFamily: `"ts-${f.id}"` }}>
+                          {current || "Maria"}
+                        </span>
+                        <span className="text-xs text-muted">{f.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <Slider id="spacing" label="Letter spacing" min={-0.02} max={0.3} step={0.01} value={spacing} onChange={setSpacing} />
+              </div>
+            ) : (
+              <div className="mt-4 space-y-4">
+                <div>
+                  <label className={`${btn} inline-block cursor-pointer`}>
+                    {source ? "Use a different file" : "Choose a logo or picture"}
+                    <input type="file" accept="image/png,image/jpeg,image/svg+xml,image/webp" className="sr-only" onChange={(e) => onArtFile(e.target.files?.[0])} />
+                  </label>
+                  <p className={`${hint} mt-2`}>Black and white art works best. Dark areas are what the laser engraves.</p>
+                </div>
+                {source && (
+                  <>
+                    <Slider id="threshold" label="How much gets engraved" min={0.1} max={0.95} step={0.01} value={threshold} onChange={setThreshold} />
+                    <label className="flex items-center gap-2 text-sm font-semibold">
+                      <input type="checkbox" checked={invert} onChange={(e) => setInvert(e.target.checked)} className="h-4 w-4 accent-[var(--color-laser)]" />
+                      Swap: engrave the light areas instead
+                    </label>
+                    <div>
+                      <button onClick={laserize} disabled={!!busy || rendersLeft === 0} className={btn}>
+                        {busy === "laser" ? "Redrawing, about a minute…" : "Redraw as clean laser art"}
+                      </button>
+                      <p className={`${hint} mt-1`}>For photos and busy pictures. Uses 1 of today&apos;s AI renders.</p>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+          </section>
+
+          <section className={card}>
+            <h2 className="text-lg font-bold">Placement</h2>
+            <p className={hint}>Drag the design on the photo to move it.</p>
+            <div className="mt-3 grid grid-cols-3 gap-2" role="group" aria-label="Direction">
+              {(
+                [
+                  ["up", "Up the cup"],
+                  ["down", "Down the cup"],
+                  ["flat", "Across"],
+                ] as [Direction, string][]
+              ).map(([d, l]) => (
+                <button key={d} className={seg(dir === d)} aria-pressed={dir === d} onClick={() => { setDir(d); setFine(0); }}>
+                  {l}
+                </button>
+              ))}
+            </div>
+            <div className="mt-4 space-y-4">
+              <Slider id="size" label="Size" min={0.04} max={0.95} step={0.005} value={place.size} onChange={(v) => setPlace((s) => ({ ...s, size: v }))} />
+              <Slider id="fine" label="Tilt" min={-20} max={20} step={0.5} value={fine} onChange={setFine} suffix="°" />
+              <Slider id="curve" label="Wrap around the cup" min={0} max={1.6} step={0.02} value={place.curve} onChange={(v) => setPlace((s) => ({ ...s, curve: v }))} />
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-semibold">Nudge</span>
+                <button className={btn} aria-label="Move left" onClick={() => nudge(-0.004, 0)}>←</button>
+                <button className={btn} aria-label="Move right" onClick={() => nudge(0.004, 0)}>→</button>
+                <button className={btn} aria-label="Move up" onClick={() => nudge(0, -0.004)}>↑</button>
+                <button className={btn} aria-label="Move down" onClick={() => nudge(0, 0.004)}>↓</button>
+              </div>
+            </div>
+          </section>
+
+          <section className={card}>
+            <h2 className="text-lg font-bold">Engraving look</h2>
+            <div className="mt-3 space-y-2">
+              {LOOKS.map((l) => (
+                <label key={l.id} className={`flex cursor-pointer items-start gap-3 rounded-md border bg-white p-3 ${look === l.id ? "border-laser ring-2 ring-laser" : "border-line"}`}>
+                  <input type="radio" name="look" checked={look === l.id} onChange={() => setLook(l.id)} className="mt-1 accent-[var(--color-laser)]" />
+                  <span aria-hidden className="mt-0.5 h-5 w-5 shrink-0 rounded-full border border-line" style={{ background: l.color }} />
+                  <span>
+                    <span className="block text-sm font-semibold">{l.label}</span>
+                    <span className={hint}>{l.hint}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+            <div className="mt-4">
+              <Slider id="strength" label="Strength" min={0.3} max={1} step={0.01} value={strength} onChange={setStrength} />
+            </div>
+          </section>
+        </div>
+
+        {/* ------------------------------------------------ preview */}
+        <div className="order-1 lg:order-2">
+          <div className="lg:sticky lg:top-4">
+            <div className={`${card} p-3`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex gap-2" role="group" aria-label="View">
+                  <button className={seg(view === "preview")} aria-pressed={view === "preview"} onClick={() => setView("preview")}>
+                    Preview
+                  </button>
+                  <button className={seg(view === "ai")} aria-pressed={view === "ai"} disabled={!ai} onClick={() => setView("ai")} style={!ai ? { opacity: 0.5 } : undefined}>
+                    Realistic
+                  </button>
+                  <button className={seg(view === "original")} aria-pressed={view === "original"} disabled={!photo} onClick={() => setView("original")}>
+                    Original
+                  </button>
+                </div>
+                {mode === "text" && names.length > 1 && (
+                  <div className="flex max-w-full gap-1 overflow-x-auto" role="group" aria-label="Which name">
+                    {names.map((n, i) => (
+                      <button key={`${n}-${i}`} onClick={() => setActive(i)} aria-pressed={n === current && i === Math.min(active, names.length - 1)} className={`whitespace-nowrap rounded-full border px-3 py-1 text-sm ${i === Math.min(active, names.length - 1) ? "border-ink bg-ink text-white" : "border-line bg-white"}`}>
+                        {n}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-3 grid min-h-[340px] place-items-center overflow-hidden rounded-md bg-steel">
+                {!photo ? (
+                  <label className="grid cursor-pointer place-items-center gap-3 p-10 text-center">
+                    <span className="text-lg font-bold">Start with a photo of the cup</span>
+                    <span className={hint}>Then add a name or a logo and see it engraved.</span>
+                    <span className={primary}>Choose a photo</span>
+                    <input type="file" accept="image/*" className="sr-only" onChange={(e) => onPhoto(e.target.files?.[0])} />
+                  </label>
+                ) : view === "ai" && ai ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={ai.url} alt="Realistic render of the engraved cup" className="max-h-[78dvh] w-auto max-w-full" />
+                ) : (
+                  <canvas
+                    ref={canvasRef}
+                    onPointerDown={onPointerDown}
+                    onPointerMove={onPointerMove}
+                    onPointerUp={() => (drag.current = null)}
+                    onPointerCancel={() => (drag.current = null)}
+                    aria-label="Cup preview. Drag to move the design."
+                    className={`max-h-[78dvh] w-auto max-w-full touch-none ${view === "preview" && art ? "cursor-move" : ""}`}
+                  />
+                )}
+              </div>
+
+              {view === "ai" && aiStale && <p className="mt-2 text-sm font-semibold text-amber-800">You changed the design after this render. Downloads use the instant preview until you render again.</p>}
+              {msg && (
+                <p role={msg.kind === "error" ? "alert" : "status"} className={`mt-2 text-sm ${msg.kind === "error" ? "font-semibold text-red-700" : "text-muted"}`}>
+                  {msg.text}
+                </p>
+              )}
+            </div>
+
+            <div className={`${card} mt-4`}>
+              <div className="flex flex-wrap items-center gap-3">
+                <button onClick={render} disabled={!canRender} className={primary}>
+                  {busy === "render" ? "Rendering, about a minute…" : "Make a realistic render"}
+                </button>
+                <p className={hint}>
+                  {rendersLeft === 0 ? "Today's AI renders are used up. Previews and downloads still work." : `The preview is instant. A realistic render is a photo-quality version${rendersLeft != null ? `; ${rendersLeft} left today` : ""}.`}
+                </p>
+              </div>
+              <div className="mt-4 flex flex-wrap gap-2 border-t border-line pt-4">
+                <button className={btn} disabled={!photo || !art} onClick={() => download("mockup")}>Save mockup</button>
+                <button className={btn} disabled={!photo || !art} onClick={() => download("proof")}>Save proof sheet</button>
+                <button className={btn} disabled={!photo || !art} onClick={() => download("artwork")}>Save artwork (PNG)</button>
+                <button className={btn} disabled={!photo || !art?.svg} onClick={() => download("svg")}>Save artwork (SVG)</button>
+                <button className={btn} disabled={!photo || !art || !!busy} onClick={() => download("zip")}>
+                  {busy === "zip" ? "Packing…" : mode === "text" && names.length > 1 ? `Save all ${names.length} names (ZIP)` : "Save everything (ZIP)"}
+                </button>
+              </div>
+              {mode === "image" && <p className={`${hint} mt-2`}>SVG artwork is available for text. Logos save as PNG.</p>}
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+  );
+}
+
+function Slider({ id, label: l, min, max, step, value, onChange, suffix }: { id: string; label: string; min: number; max: number; step: number; value: number; onChange: (v: number) => void; suffix?: string }) {
+  return (
+    <div>
+      <div className="flex items-baseline justify-between">
+        <label htmlFor={id} className={label}>
+          {l}
+        </label>
+        {suffix && <span className="text-sm tabular-nums text-muted">{value}{suffix}</span>}
+      </div>
+      <input id={id} type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(Number(e.target.value))} />
+    </div>
+  );
+}
