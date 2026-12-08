@@ -166,6 +166,7 @@ function SignIn({ onDone }: { onDone: (token: string, account: Account | null) =
 function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; account: Account | null; setRendersLeft: (n: number) => void; onSignOut: () => void }) {
   const rendersLeft = account ? account.rendersLeft : null;
   const [photo, setPhoto] = useState<Photo | null>(null);
+  const [original, setOriginal] = useState<Photo | null>(null); // the customer's photo, while the clean redraw is showing
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [finding, setFinding] = useState(false);
 
@@ -186,7 +187,7 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
 
   const [view, setView] = useState<"preview" | "ai" | "original">("preview");
   const [ai, setAi] = useState<{ url: string; key: string } | null>(null);
-  const [busy, setBusy] = useState<"" | "render" | "laser" | "zip">("");
+  const [busy, setBusy] = useState<"" | "render" | "laser" | "zip" | "cup">("");
   const [msg, setMsg] = useState<{ kind: "error" | "info"; text: string } | null>(null);
   const [fontsReady, setFontsReady] = useState(0);
 
@@ -267,6 +268,16 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
     setMsg(null);
     try {
       const p = await preparePhoto(file);
+      setOriginal(null);
+      await usePhoto(p);
+    } catch (e) {
+      setMsg({ kind: "error", text: (e as Error).message });
+    }
+  }
+
+  // Show a cup picture (the customer's photo or the clean redraw) and find the cup in it.
+  async function usePhoto(p: Photo) {
+    try {
       setPhoto(p);
       setAnalysis(null);
       setAi(null);
@@ -290,6 +301,31 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
     } catch (e) {
       setMsg({ kind: "error", text: (e as Error).message });
     }
+  }
+
+  async function redrawCup() {
+    if (!photo) return;
+    setBusy("cup");
+    setMsg(null);
+    try {
+      const keep = original ?? photo;
+      const j = await authed("redraw", { photo: keep.url });
+      const url = `data:image/jpeg;base64,${j.jpg}`;
+      const img = await loadImage(url);
+      setOriginal(keep);
+      await usePhoto({ img, w: img.naturalWidth, h: img.naturalHeight, url });
+    } catch (e) {
+      setMsg({ kind: "error", text: (e as Error).message });
+    } finally {
+      setBusy("");
+    }
+  }
+  async function backToPhoto() {
+    if (!original) return;
+    const o = original;
+    setOriginal(null);
+    setMsg(null);
+    await usePhoto(o);
   }
 
   async function onArtFile(file: File | undefined) {
@@ -466,6 +502,21 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
                 <input type="file" accept="image/*" className="sr-only" onChange={(e) => onPhoto(e.target.files?.[0])} />
               </label>
               {finding && <p className={`${hint} mt-2`}>Finding the cup…</p>}
+              <div className="mt-4 border-t border-line pt-4">
+                <p className="text-sm font-semibold">Photo not looking great?</p>
+                <p className={hint}>Redraw the cup as a clean graphic on a white background: same cup, same color, no clutter.</p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <button onClick={redrawCup} disabled={!!busy || finding || rendersLeft === 0} className={btn}>
+                    {busy === "cup" ? "Redrawing, about a minute…" : original ? "Redraw it again" : "Redraw as a clean graphic"}
+                  </button>
+                  {original && (
+                    <button onClick={backToPhoto} disabled={!!busy || finding} className={btn}>
+                      Back to my photo
+                    </button>
+                  )}
+                </div>
+                <p className={`${hint} mt-1`}>Uses 1 AI cup.</p>
+              </div>
             </section>
           )}
 
