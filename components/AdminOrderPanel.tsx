@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import type { ApprovalMethod, MockupApproval, OrderStage, QuoteRecord } from "@/lib/quotes-store";
 import { mockupSrc } from "@/lib/mockup-src";
+import { LocationSelect, MethodSelect, methodFromDecoration } from "@/components/MockupLabelFields";
 import { STAGE_LABEL, STAGE_CHIP } from "@/components/AdminOrdersList";
 
 const METHODS: { id: ApprovalMethod; label: string }[] = [
@@ -33,6 +34,26 @@ function mockupsOf(r: QuoteRecord) {
   if (jf.mockups) return jf.mockups.filter((m) => m.blobUrl);
   return jf.mockupImageBlobUrl ? [{ id: "legacy", blobUrl: jf.mockupImageBlobUrl, lineItemLabel: jf.mockupLineItemLabel }] : [];
 }
+
+// Line items a mock-up can be linked to, e.g. "EB2560 River Blue Navy (4)".
+function lineChoices(r: QuoteRecord) {
+  return r.computed.lines
+    .filter((l) => l.lineId && !l.optional)
+    .map((l) => ({
+      id: l.lineId as string,
+      decoration: l.decorationLabel,
+      label: `${
+        l.customerSupplied
+          ? (l.itemDescription || "Customer-supplied item").split("\n")[0]
+          : [l.styleNumber, l.colorName].filter(Boolean).join(" ") || l.productName || "Item"
+      } (${l.quantity})`,
+    }));
+}
+
+const mockupCaption = (m: { location?: string; method?: string; lineItemLabel?: string }) =>
+  [m.location, m.method].filter(Boolean).join(" · ") || (m.lineItemLabel !== "For reference only" && m.lineItemLabel) || "No label yet";
+
+const fieldCls = "w-full h-11 rounded-xl border border-admin-ink/20 bg-admin-card px-3 text-[15px]";
 
 const btn = "inline-flex items-center justify-center gap-2 h-11 px-4 rounded-full text-[15px] font-semibold disabled:opacity-50";
 const btnLine = `${btn} border border-admin-ink/20 bg-admin-card text-admin-ink hover:bg-admin-ink/5`;
@@ -179,9 +200,13 @@ export default function AdminOrderPanel({ initial }: { initial: QuoteRecord }) {
 
 function MockupApprovals({ record, setRecord }: { record: QuoteRecord; setRecord: (r: QuoteRecord) => void }) {
   const mockups = mockupsOf(record);
+  const choices = lineChoices(record);
   const [picked, setPicked] = useState<string[]>([]);
   const [message, setMessage] = useState("");
   const [location, setLocation] = useState("");
+  const [decoType, setDecoType] = useState("");
+  const [upLines, setUpLines] = useState<string[]>([]);
+  const [editing, setEditing] = useState<string | null>(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [copied, setCopied] = useState("");
@@ -202,17 +227,73 @@ function MockupApprovals({ record, setRecord }: { record: QuoteRecord; setRecord
       form.append("file", file);
       form.append("lineItemLabel", "For reference only");
       if (location.trim()) form.append("location", location.trim());
+      if (decoType.trim()) form.append("method", decoType.trim());
+      if (upLines.length) form.append("lines", JSON.stringify(upLines));
       const r = await fetch(`/api/admin/quotes/${record.id}/job-folder/mockup`, { method: "POST", body: form });
       const d = await r.json();
       if (!r.ok) throw new Error(d.error);
       setRecord(d.record);
       setLocation("");
+      setDecoType("");
+      setUpLines([]);
     } catch (e) {
       setError(e instanceof Error && e.message ? e.message : "Couldn't upload that image.");
     } finally {
       setBusy("");
       if (fileRef.current) fileRef.current.value = "";
     }
+  }
+
+  // Saves one mock-up's location / type / linked items (shown on the work
+  // order). The screen updates at once; the save goes out after a short
+  // pause, one request at a time, so fast typing can't save out of order.
+  const pendingLabels = useRef(new Map<string, { id: string; location: string; method: string; lines: string[] }>());
+  const labelTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const labelChain = useRef<Promise<void>>(Promise.resolve());
+
+  function flushLabels() {
+    const batch = [...pendingLabels.current.values()];
+    pendingLabels.current.clear();
+    if (!batch.length) return;
+    labelChain.current = labelChain.current.then(async () => {
+      try {
+        const r = await fetch(`/api/admin/quotes/${record.id}/job-folder`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mockups: batch }),
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error);
+        // Newer edits still waiting? Keep what's on screen.
+        if (pendingLabels.current.size === 0) setRecord(d.record);
+      } catch (e) {
+        setError(e instanceof Error && e.message ? e.message : "Couldn't save that label.");
+      }
+    });
+  }
+
+  function saveLabel(id: string, patch: { location?: string; method?: string; lines?: string[] }) {
+    const m = mockups.find((x) => x.id === id);
+    if (!m) return;
+    const next = {
+      id,
+      location: patch.location ?? m.location ?? "",
+      method: patch.method ?? m.method ?? "",
+      lines: patch.lines ?? m.lineIds ?? [],
+    };
+    setRecord({
+      ...record,
+      jobFolder: record.jobFolder && {
+        ...record.jobFolder,
+        mockups: (record.jobFolder.mockups ?? []).map((x) =>
+          x.id === id ? { ...x, location: next.location || undefined, method: next.method || undefined, lineIds: next.lines.length ? next.lines : undefined } : x,
+        ),
+      },
+    });
+    setError("");
+    pendingLabels.current.set(id, next);
+    if (labelTimer.current) clearTimeout(labelTimer.current);
+    labelTimer.current = setTimeout(flushLabels, 600);
   }
 
   async function createLink() {
@@ -348,27 +429,67 @@ function MockupApprovals({ record, setRecord }: { record: QuoteRecord; setRecord
                     />
                     {/* eslint-disable-next-line @next/next/no-img-element -- private mock-up served through the proxy */}
                     <img src={mockupSrc(m.blobUrl)} alt={m.location || "Mock-up"} className="w-full aspect-square object-contain rounded-lg bg-admin-ink/[0.04]" />
-                    <span className="block mt-1 text-[12px] text-admin-ink/70 truncate">{m.location || (m.lineItemLabel !== "For reference only" && m.lineItemLabel) || "Mock-up"}</span>
+                    <span className="block mt-1 text-[12px] text-admin-ink/70 truncate">{mockupCaption(m)}</span>
                   </label>
+                  <button
+                    type="button"
+                    onClick={() => setEditing(editing === m.id ? null : m.id)}
+                    className="mt-1 w-full text-[13px] font-semibold text-admin-accent hover:underline"
+                    aria-expanded={editing === m.id}
+                  >
+                    {editing === m.id ? "Done" : "Label"}
+                  </button>
                 </li>
               );
             })}
           </ul>
+          {(() => {
+            const m = mockups.find((x) => x.id === editing);
+            if (!m) return null;
+            return (
+              <div className="mt-2 rounded-xl bg-admin-ink/[0.04] p-3 space-y-2">
+                <p className="text-[13px] font-semibold text-admin-ink/70">Label for the work order</p>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <LocationSelect value={m.location ?? ""} onChange={(v) => saveLabel(m.id, { location: v })} className={fieldCls} />
+                  <MethodSelect value={m.method ?? ""} onChange={(v) => saveLabel(m.id, { method: v })} className={fieldCls} />
+                </div>
+                <LineChips
+                  choices={choices}
+                  selected={m.lineIds ?? []}
+                  onChange={(lines) => {
+                    const guess = m.method ? "" : methodFromDecoration(choices.find((c) => c.id === lines[0])?.decoration);
+                    saveLabel(m.id, { lines, ...(guess ? { method: guess } : {}) });
+                  }}
+                />
+              </div>
+            );
+          })()}
         </>
       ) : (
         <p className="mt-3 text-[14px] text-admin-ink/70">No mock-ups on this order yet. Upload one to send it for approval.</p>
       )}
 
-      <div className="mt-3 flex flex-wrap items-end gap-2">
-        <label className="flex flex-col gap-1 flex-1 min-w-[160px]">
-          <span className="text-[13px] text-admin-ink/65">Location (optional)</span>
-          <input
-            value={location}
-            onChange={(e) => setLocation(e.target.value)}
-            placeholder="Front, left chest"
-            className="h-11 rounded-xl border border-admin-ink/20 px-3 text-[15px]"
-          />
+      <div className="mt-3 grid gap-2 sm:grid-cols-2">
+        <label className="flex flex-col gap-1">
+          <span className="text-[13px] text-admin-ink/65">Location</span>
+          <LocationSelect value={location} onChange={setLocation} className={fieldCls} />
         </label>
+        <label className="flex flex-col gap-1">
+          <span className="text-[13px] text-admin-ink/65">Embroidery or print</span>
+          <MethodSelect value={decoType} onChange={setDecoType} className={fieldCls} />
+        </label>
+      </div>
+      <div className="mt-2">
+        <LineChips
+          choices={choices}
+          selected={upLines}
+          onChange={(lines) => {
+            setUpLines(lines);
+            if (!decoType) setDecoType(methodFromDecoration(choices.find((c) => c.id === lines[0])?.decoration));
+          }}
+        />
+      </div>
+      <div className="mt-3 flex flex-wrap items-end gap-2">
         <input
           ref={fileRef}
           type="file"
@@ -507,5 +628,42 @@ function MockupApprovals({ record, setRecord }: { record: QuoteRecord; setRecord
         </ul>
       )}
     </section>
+  );
+}
+
+// Tap-to-toggle chips linking a mock-up to the line items it shows.
+function LineChips({
+  choices,
+  selected,
+  onChange,
+}: {
+  choices: { id: string; label: string }[];
+  selected: string[];
+  onChange: (lines: string[]) => void;
+}) {
+  if (!choices.length) return null;
+  return (
+    <div>
+      <p className="text-[13px] text-admin-ink/65">For which items?</p>
+      <div className="mt-1 flex flex-wrap gap-1.5">
+        {choices.map((c) => {
+          const on = selected.includes(c.id);
+          return (
+            <button
+              key={c.id}
+              type="button"
+              aria-pressed={on}
+              onClick={() => onChange(on ? selected.filter((x) => x !== c.id) : [...selected, c.id])}
+              className={`min-h-10 rounded-full border px-3 text-[14px] ${
+                on ? "border-admin-accent bg-admin-accent text-admin-accent-ink" : "border-admin-ink/20 bg-admin-card text-admin-ink"
+              }`}
+            >
+              {c.label}
+            </button>
+          );
+        })}
+      </div>
+      {selected.length === 0 && <p className="mt-1 text-[12px] text-admin-ink/55">Not linked: shows in its own Mock-ups section on the work order.</p>}
+    </div>
   );
 }

@@ -21,12 +21,15 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
   }
 
   const body = await req.json().catch(() => null);
-  if (!Array.isArray(body?.printFiles)) {
+  // printFiles may be left out (e.g. the order page saving only mock-up
+  // labels) — then the saved print files are kept as they are.
+  if (!body || typeof body !== "object" || (body.printFiles !== undefined && !Array.isArray(body.printFiles))) {
     return NextResponse.json({ error: "Expected a printFiles array" }, { status: 400 });
   }
+  const hasPrintFiles = Array.isArray(body.printFiles);
 
   const printFiles: JobFolderPrintFile[] = [];
-  for (const raw of body.printFiles) {
+  for (const raw of hasPrintFiles ? body.printFiles : []) {
     if (typeof raw !== "object" || raw === null) continue;
     const label = typeof raw.label === "string" ? raw.label.trim() : "";
     const path = typeof raw.path === "string" ? raw.path.trim() : "";
@@ -93,9 +96,10 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
   const mockupLabels = Array.isArray(body.mockups)
     ? body.mockups
         .filter((m: unknown): m is { id: string } => typeof m === "object" && m !== null && typeof (m as { id?: unknown }).id === "string")
-        .map((m: { id: string; location?: unknown; lineItemLabel?: unknown; lines?: unknown; showOnQuote?: unknown }) => ({
+        .map((m: { id: string; location?: unknown; method?: unknown; lineItemLabel?: unknown; lines?: unknown; showOnQuote?: unknown }) => ({
           id: m.id,
           location: typeof m.location === "string" ? m.location.trim().slice(0, 60) : undefined,
+          method: typeof m.method === "string" ? m.method.trim().slice(0, 40) : undefined,
           lineItemLabel: typeof m.lineItemLabel === "string" ? m.lineItemLabel.trim().slice(0, 200) : undefined,
           // Linked quote lines: lineIds, or "idx:N" for lines without an id yet.
           lines: Array.isArray(m.lines)
@@ -105,7 +109,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
         }))
     : undefined;
 
-  const { record: updated, persisted } = await setJobFolderDetails(id, { printFiles, pressSettings, mockupLabels });
+  const { record: updated, persisted } = await setJobFolderDetails(id, { printFiles: hasPrintFiles ? printFiles : undefined, pressSettings, mockupLabels });
   if (!updated) {
     return NextResponse.json({ error: "Quote not found" }, { status: 404 });
   }

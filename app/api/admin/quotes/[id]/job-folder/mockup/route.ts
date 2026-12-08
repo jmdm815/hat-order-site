@@ -73,6 +73,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   // (e.g. "Front — Left Chest"). Optional; editable later from the modal.
   const rawLocation = form.get("location");
   const location = typeof rawLocation === "string" ? rawLocation.trim().slice(0, 60) : "";
+  // Decoration type, e.g. "Embroidery" (optional).
+  const rawMethod = form.get("method");
+  const method = typeof rawMethod === "string" ? rawMethod.trim().slice(0, 40) : "";
   // Linked quote lines (JSON array of lineIds / "idx:N" tokens), saved in
   // this same write so a link can't be lost to a second back-to-back save.
   let lineTokens: string[] = [];
@@ -117,6 +120,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       blobUrl: blob.url,
       lineItemLabel,
       ...(location ? { location } : {}),
+      ...(method ? { method } : {}),
       ...(lineTokens.length ? { lineIds: lineTokens, showOnQuote } : {}),
     });
     if (!updated) {

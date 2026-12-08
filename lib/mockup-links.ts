@@ -15,36 +15,51 @@ import { isTrustedBlobUrl } from "./item-photo";
 export type LineMockupImage = { id: string; buffer: Buffer; location?: string };
 export type LineMockups = Record<string, LineMockupImage[]>;
 
+// "Front · Embroidery" — the location and decoration type, whichever are set.
+export function mockupLabel(m: { location?: string; method?: string }): string | undefined {
+  return [m.location, m.method].map((s) => s?.trim()).filter(Boolean).join(" · ") || undefined;
+}
+
+async function fetchMockupImage(blobUrl: string, token: string): Promise<Buffer | null> {
+  if (!isTrustedBlobUrl(blobUrl)) return null;
+  try {
+    const res = await fetch(blobUrl, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
+    if (!res.ok) return null;
+    return await sharp(Buffer.from(await res.arrayBuffer()))
+      .flatten({ background: "#ffffff" })
+      .resize(700, 700, { fit: "inside", withoutEnlargement: true })
+      .jpeg({ quality: 82 })
+      .toBuffer();
+  } catch (err) {
+    console.error("mockup-links: fetch failed", err);
+    return null;
+  }
+}
+
 export async function loadLineMockups(record: QuoteRecord, audience: "customer" | "internal"): Promise<LineMockups> {
   const token = process.env.BLOB_READ_WRITE_TOKEN;
   const mockups = getJobFolderMockups(record.jobFolder).filter(
     (m) => m.lineIds?.length && (audience === "internal" || m.showOnQuote !== false),
   );
   if (!token || mockups.length === 0) return {};
-  const loaded = await Promise.all(
-    mockups.map(async (m) => {
-      if (!isTrustedBlobUrl(m.blobUrl)) return null;
-      try {
-        const res = await fetch(m.blobUrl, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
-        if (!res.ok) return null;
-        const buffer = await sharp(Buffer.from(await res.arrayBuffer()))
-          .flatten({ background: "#ffffff" })
-          .resize(500, 500, { fit: "inside", withoutEnlargement: true })
-          .jpeg({ quality: 82 })
-          .toBuffer();
-        return { m, buffer };
-      } catch (err) {
-        console.error("loadLineMockups: fetch failed", err);
-        return null;
-      }
-    }),
-  );
+  const loaded = await Promise.all(mockups.map(async (m) => ({ m, buffer: await fetchMockupImage(m.blobUrl, token) })));
   const out: LineMockups = {};
-  for (const item of loaded) {
-    if (!item) continue;
-    for (const lineId of item.m.lineIds ?? []) {
-      (out[lineId] ??= []).push({ id: item.m.id, buffer: item.buffer, location: item.m.location });
+  for (const { m, buffer } of loaded) {
+    if (!buffer) continue;
+    for (const lineId of m.lineIds ?? []) {
+      (out[lineId] ??= []).push({ id: m.id, buffer, location: mockupLabel(m) });
     }
   }
   return out;
+}
+
+// Mock-ups not linked to any line (e.g. uploaded from the order page's
+// "Mock-up approval" box) — shown in their own section on the work order so
+// production still sees them. Internal use only.
+export async function loadUnlinkedMockups(record: QuoteRecord): Promise<LineMockupImage[]> {
+  const token = process.env.BLOB_READ_WRITE_TOKEN;
+  const mockups = getJobFolderMockups(record.jobFolder).filter((m) => !m.lineIds?.length && m.blobUrl);
+  if (!token || mockups.length === 0) return [];
+  const loaded = await Promise.all(mockups.map(async (m) => ({ m, buffer: await fetchMockupImage(m.blobUrl, token) })));
+  return loaded.flatMap(({ m, buffer }) => (buffer ? [{ id: m.id, buffer, location: mockupLabel(m) }] : []));
 }
