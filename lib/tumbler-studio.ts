@@ -9,13 +9,14 @@ import { isPersistent } from "@/lib/pricing-store";
 // Tumbler Mockup Studio (engraving only) — backend for the standalone app in
 // standalone/tumbler-studio, which calls these routes cross-origin.
 //
-// Access: one shared password (TUMBLER_STUDIO_PASSWORD) that Jhairson hands
-// to authorized users. A correct password returns a signed, expiring token
-// the app sends as `Authorization: Bearer <token>`. There is NO fallback
-// password: if the env var isn't set, sign-in is disabled.
+// Access: each customer account has its own password (see "accounts" below).
+// A correct password returns a signed, expiring token the app sends as
+// `Authorization: Bearer <token>`. There is NO fallback password: with no
+// accounts configured, sign-in is disabled.
 //
 // Cost control: every AI call (realistic render, laser clean-up) counts
-// against TUMBLER_STUDIO_DAILY_LIMIT (default 40 per day, all users).
+// against the account's daily allowance and TUMBLER_STUDIO_DAILY_LIMIT
+// (default 150 per day across everyone).
 // ---------------------------------------------------------------------------
 
 const SESSION_MS = 12 * 60 * 60 * 1000;
@@ -43,41 +44,73 @@ export function preflight(req: NextRequest) {
   return new NextResponse(null, { status: 204, headers: corsHeaders(req) });
 }
 
-// ---------------------------------------------------------------- auth
-function password(): string | null {
+// ---------------------------------------------------------------- accounts
+// TUMBLER_STUDIO_ACCOUNTS (sensitive env var) is a JSON list, one entry per
+// customer. The password alone identifies the account — no user name to type:
+//   [{ "id": "og-design", "name": "OG Design Services", "password": "…",
+//      "plan": "trial", "trialEnds": "2026-12-15" }]
+// plan "trial": 10 AI cups a day until the end of trialEnds (Central time).
+// plan "paid":  50 AI cups a day ($10 a month, switched on by hand for now).
+// plan "owner": JM Media's own sign-in, only held back by the overall cap.
+// "dailyLimit" overrides the plan's number for one account.
+export type Plan = "trial" | "paid" | "owner";
+export type Account = { id: string; name: string; password: string; plan: Plan; trialEnds?: string; dailyLimit?: number };
+export const PLAN_LIMIT: Record<Plan, number> = { trial: 10, paid: 50, owner: 100000 };
+export const PAID_PRICE = "$10 a month";
+
+function accounts(): Account[] {
+  const raw = process.env.TUMBLER_STUDIO_ACCOUNTS;
+  if (raw) {
+    try {
+      const list = JSON.parse(raw) as Account[];
+      return list.filter((a) => a && a.id && a.name && typeof a.password === "string" && a.password.length > 0 && a.plan in PLAN_LIMIT);
+    } catch {
+      console.error("tumbler-studio: TUMBLER_STUDIO_ACCOUNTS isn't valid JSON");
+      return [];
+    }
+  }
+  // Older single-password setup.
   const p = process.env.TUMBLER_STUDIO_PASSWORD;
-  return p && p.length > 0 ? p : null;
+  return p ? [{ id: "main", name: "JM Media", password: p, plan: "owner" }] : [];
 }
-function signingKey(): string | null {
-  const explicit = process.env.TUMBLER_STUDIO_SECRET;
-  if (explicit) return explicit;
-  const p = password();
-  return p ? `tumbler-session:${p}` : null; // changing the password signs everyone out
-}
+const today = () => new Date().toLocaleDateString("en-CA", { timeZone: "America/Chicago" });
+export const accountLimit = (a: Account) => (Number.isFinite(a.dailyLimit) && (a.dailyLimit as number) > 0 ? Math.floor(a.dailyLimit as number) : PLAN_LIMIT[a.plan]);
+export const trialOver = (a: Account) => a.plan === "trial" && !!a.trialEnds && today() > a.trialEnds;
+const TRIAL_OVER = `Your free trial has ended. To keep going (50 cups a day for ${PAID_PRICE}), text JM Media at 281-344-1772 or email purchasing@buyjmmedia.com.`;
+
 function safeEqual(a: string, b: string): boolean {
   return timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
 }
+// Signed with the account's own password, so changing it signs that account out.
+const keyFor = (a: Account) => `${process.env.TUMBLER_STUDIO_SECRET ?? ""}tumbler-session:${a.id}:${a.password}`;
 const sign = (payload: string, k: string) => createHmac("sha256", k).update(payload).digest("base64url");
 
 export function studioConfigured(): boolean {
-  return password() !== null;
+  return accounts().length > 0;
 }
-export function checkPassword(candidate: string): { token: string; expiresAt: number } | null {
-  const p = password();
-  const k = signingKey();
-  if (!p || !k || !safeEqual(candidate, p)) return null;
+export function checkPassword(candidate: string): { token: string; expiresAt: number; account: Account } | null {
+  let found: Account | null = null;
+  for (const a of accounts()) if (safeEqual(candidate, a.password) && !found) found = a; // no early exit
+  if (!found) return null;
   const expiresAt = Date.now() + SESSION_MS;
-  return { token: `${expiresAt}.${sign(String(expiresAt), k)}`, expiresAt };
+  const payload = `${expiresAt}.${found.id}`;
+  return { token: `${payload}.${sign(payload, keyFor(found))}`, expiresAt, account: found };
 }
-export function isAuthed(req: NextRequest): boolean {
-  const k = signingKey();
+/** The signed-in account, or null. */
+export function auth(req: NextRequest): Account | null {
   const token = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
-  if (!k || !token) return false;
-  const dot = token.indexOf(".");
-  if (dot <= 0) return false;
-  const exp = token.slice(0, dot);
-  if (!/^\d+$/.test(exp) || Number(exp) < Date.now()) return false;
-  return safeEqual(token.slice(dot + 1), sign(exp, k));
+  const m = /^(\d+)\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)$/.exec(token);
+  if (!m || Number(m[1]) < Date.now()) return null;
+  const a = accounts().find((x) => x.id === m[2]);
+  if (!a) return null;
+  return safeEqual(m[3], sign(`${m[1]}.${m[2]}`, keyFor(a))) ? a : null;
+}
+/** Signed in and allowed to use the studio; otherwise a ready-made reply. */
+export function requireAccount(req: NextRequest, headers: Record<string, string>): { account: Account } | { reply: NextResponse } {
+  const account = auth(req);
+  if (!account) return { reply: NextResponse.json({ error: "Please sign in again." }, { status: 401, headers }) };
+  if (trialOver(account)) return { reply: NextResponse.json({ error: TRIAL_OVER, trialOver: true }, { status: 403, headers }) };
+  return { account };
 }
 
 // Sign-in attempts: 10 per 15 minutes per address (per instance).
@@ -92,14 +125,15 @@ export function loginLimited(req: NextRequest): boolean {
   return arr.length > 10;
 }
 
-// ---------------------------------------------------------------- daily cap
+// ---------------------------------------------------------------- daily allowance
+// One AI image (realistic render or laser redraw) = one cup. Counted per
+// account per day, with an overall cap across everyone as a safety net.
 const USAGE_PATH = "tumbler-studio-usage.json";
-type Usage = { day: string; count: number };
-let memUsage: Usage = { day: "", count: 0 };
-const today = () => new Date().toLocaleDateString("en-CA", { timeZone: "America/Chicago" });
+type Usage = { day: string; total: number; by: Record<string, number> };
+let memUsage: Usage = { day: "", total: 0, by: {} };
 export const dailyLimit = () => {
   const n = Number(process.env.TUMBLER_STUDIO_DAILY_LIMIT);
-  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 40;
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 150;
 };
 
 async function readUsage(): Promise<Usage> {
@@ -116,18 +150,21 @@ async function readUsage(): Promise<Usage> {
       console.error("tumbler-studio: usage read failed", err);
     }
   }
-  return u.day === today() ? u : { day: today(), count: 0 };
+  return u.day === today() && u.by ? u : { day: today(), total: 0, by: {} };
 }
-export async function usageLeft(): Promise<number> {
-  return Math.max(0, dailyLimit() - (await readUsage()).count);
+const leftFor = (u: Usage, a: Account) => Math.max(0, Math.min(accountLimit(a) - (u.by[a.id] ?? 0), dailyLimit() - (u.total ?? 0)));
+export async function usageLeft(a: Account): Promise<number> {
+  return leftFor(await readUsage(), a);
 }
-/** Counts one AI call; throws when today's allowance is used up. */
-export async function spendOne(): Promise<number> {
+/** Counts one AI image for this account; throws when today's allowance is used up. */
+export async function spendOne(a: Account): Promise<number> {
   const u = await readUsage();
-  if (u.count >= dailyLimit()) {
-    throw new AiMockupError("Today's AI render allowance is used up. Instant previews still work; AI renders are back tomorrow.", 429);
+  if ((u.by[a.id] ?? 0) >= accountLimit(a)) {
+    const more = a.plan === "trial" ? ` Need more? 50 cups a day is ${PAID_PRICE}: text JM Media at 281-344-1772.` : "";
+    throw new AiMockupError(`You've used today's ${accountLimit(a)} AI cups. Instant previews still work, and the count resets tomorrow.${more}`, 429);
   }
-  const next = { day: u.day, count: u.count + 1 };
+  if (u.total >= dailyLimit()) throw new AiMockupError("The studio's AI renders are used up for today. Instant previews still work; renders are back tomorrow.", 429);
+  const next: Usage = { day: u.day, total: u.total + 1, by: { ...u.by, [a.id]: (u.by[a.id] ?? 0) + 1 } };
   memUsage = next;
   if (isPersistent()) {
     try {
@@ -136,8 +173,13 @@ export async function spendOne(): Promise<number> {
       console.error("tumbler-studio: usage write failed", err);
     }
   }
-  return dailyLimit() - next.count;
+  return leftFor(next, a);
 }
+/** What the app shows about the signed-in account (never the password). */
+export async function accountView(a: Account) {
+  return { name: a.name, plan: a.plan, trialEnds: a.plan === "trial" ? (a.trialEnds ?? null) : null, dailyLimit: accountLimit(a), rendersLeft: await usageLeft(a), paidLimit: PLAN_LIMIT.paid, paidPrice: PAID_PRICE };
+}
+export const trialOverMessage = TRIAL_OVER;
 
 // ---------------------------------------------------------------- helpers
 const b64 = (s: string) => Buffer.from(s.replace(/^data:[^,]+,/, ""), "base64");
