@@ -442,15 +442,16 @@ function Studio({ token, rendersLeft, setRendersLeft, onSignOut }: { token: stri
       <div className="mt-5 grid gap-5 lg:grid-cols-[380px_1fr]">
         {/* ------------------------------------------------ settings */}
         <div className="order-2 space-y-4 lg:order-1">
-          <section className={card}>
-            <h2 className="text-lg font-bold">Cup photo</h2>
-            <p className={hint}>A straight-on photo with the cup upright works best.</p>
-            <label className={`${btn} mt-3 inline-block cursor-pointer`}>
-              {photo ? "Use a different photo" : "Choose a photo"}
-              <input type="file" accept="image/*" className="sr-only" onChange={(e) => onPhoto(e.target.files?.[0])} />
-            </label>
-            {finding && <p className={`${hint} mt-2`}>Finding the cup…</p>}
-          </section>
+          {photo && (
+            <section className={card}>
+              <h2 className="text-lg font-bold">Cup photo</h2>
+              <label className={`${btn} mt-3 inline-block cursor-pointer`}>
+                Use a different photo
+                <input type="file" accept="image/*" className="sr-only" onChange={(e) => onPhoto(e.target.files?.[0])} />
+              </label>
+              {finding && <p className={`${hint} mt-2`}>Finding the cup…</p>}
+            </section>
+          )}
 
           <section className={card}>
             <h2 className="text-lg font-bold">What goes on it</h2>
@@ -611,7 +612,7 @@ function Studio({ token, rendersLeft, setRendersLeft, onSignOut }: { token: stri
                 {!photo ? (
                   <label className="grid cursor-pointer place-items-center gap-3 p-10 text-center">
                     <span className="text-lg font-bold">Start with a photo of the cup</span>
-                    <span className={hint}>Then add a name or a logo and see it engraved.</span>
+                    <span className={hint}>A straight-on photo with the cup upright works best. Then add a name or a logo and see it engraved.</span>
                     <span className={primary}>Choose a photo</span>
                     <input type="file" accept="image/*" className="sr-only" onChange={(e) => onPhoto(e.target.files?.[0])} />
                   </label>
