@@ -9,6 +9,7 @@ const TOKEN_KEY = "jm-tumbler-token";
 
 type Photo = { img: HTMLImageElement; w: number; h: number; url: string };
 type Analysis = { found: boolean; body: Body; tiltDeg: number; finish: string; tone: "dark" | "light"; colorName: string; note: string };
+type Account = { name: string; plan: "trial" | "paid" | "owner"; trialEnds: string | null; dailyLimit: number; rendersLeft: number; paidLimit: number; paidPrice: string };
 type Direction = "up" | "down" | "flat";
 const ANGLE: Record<Direction, number> = { up: -90, down: 90, flat: 0 };
 
@@ -65,6 +66,7 @@ function save(blob: Blob, name: string) {
   a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
+const niceDate = (iso: string) => new Date(`${iso}T12:00:00`).toLocaleDateString(undefined, { month: "long", day: "numeric" });
 const slug = (s: string) => s.trim().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "").slice(0, 40) || "design";
 
 const label = "block text-sm font-semibold text-ink";
@@ -79,7 +81,7 @@ const seg = (on: boolean) => `rounded-md border px-3 py-2 text-sm font-semibold 
 export default function TumblerStudio() {
   const [token, setToken] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
-  const [left, setLeft] = useState<number | null>(null);
+  const [account, setAccount] = useState<Account | null>(null);
 
   useEffect(() => {
     const saved = store.get();
@@ -91,8 +93,8 @@ export default function TumblerStudio() {
       .then(async (r) => {
         if (r.ok) {
           setToken(saved);
-          setLeft((await r.json()).rendersLeft ?? null);
-        } else if (r.status === 401) store.set(null);
+          setAccount((await r.json()).account ?? null);
+        } else if (r.status === 401 || r.status === 403) store.set(null);
         else setToken(saved); // service hiccup: keep the sign-in, calls will say what's wrong
       })
       .catch(() => setToken(saved))
@@ -108,17 +110,17 @@ export default function TumblerStudio() {
   if (!token)
     return (
       <SignIn
-        onDone={(t, n) => {
+        onDone={(t, a) => {
           store.set(t);
           setToken(t);
-          setLeft(n);
+          setAccount(a);
         }}
       />
     );
-  return <Studio token={token} rendersLeft={left} setRendersLeft={setLeft} onSignOut={signOut} />;
+  return <Studio token={token} account={account} setRendersLeft={(n) => setAccount((a) => (a ? { ...a, rendersLeft: n } : a))} onSignOut={signOut} />;
 }
 
-function SignIn({ onDone }: { onDone: (token: string, rendersLeft: number | null) => void }) {
+function SignIn({ onDone }: { onDone: (token: string, account: Account | null) => void }) {
   const [pw, setPw] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -130,7 +132,7 @@ function SignIn({ onDone }: { onDone: (token: string, rendersLeft: number | null
       const r = await fetch(`${API}/api/tumbler-studio/login`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: pw }) });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error || "Sign-in didn't work. Please try again.");
-      onDone(j.token, j.rendersLeft ?? null);
+      onDone(j.token, j.account ?? null);
     } catch (e2) {
       setErr(e2 instanceof TypeError ? "Can't reach the studio right now. Check your connection and try again." : (e2 as Error).message);
     } finally {
@@ -161,7 +163,8 @@ function SignIn({ onDone }: { onDone: (token: string, rendersLeft: number | null
 
 // ---------------------------------------------------------------------------
 
-function Studio({ token, rendersLeft, setRendersLeft, onSignOut }: { token: string; rendersLeft: number | null; setRendersLeft: (n: number | null) => void; onSignOut: () => void }) {
+function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; account: Account | null; setRendersLeft: (n: number) => void; onSignOut: () => void }) {
+  const rendersLeft = account ? account.rendersLeft : null;
   const [photo, setPhoto] = useState<Photo | null>(null);
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [finding, setFinding] = useState(false);
@@ -434,23 +437,37 @@ function Studio({ token, rendersLeft, setRendersLeft, onSignOut }: { token: stri
           <h1 className="text-2xl font-bold leading-tight">Tumbler mockup studio</h1>
           <p className={hint}>Laser engraving previews, one tone, no color.</p>
         </div>
-        <button onClick={onSignOut} className={btn}>
-          Sign out
-        </button>
+        <div className="flex items-center gap-3">
+          {account && (
+            <div className="text-right">
+              <p className="text-sm font-bold leading-tight">{account.name}</p>
+              <p className="text-xs text-muted">{account.plan === "trial" ? (account.trialEnds ? `Free trial until ${niceDate(account.trialEnds)}` : "Free trial") : account.plan === "paid" ? `${account.dailyLimit} cups a day` : "Owner"}</p>
+            </div>
+          )}
+          <button onClick={onSignOut} className={btn}>
+            Sign out
+          </button>
+        </div>
       </header>
+      {account?.plan === "trial" && (
+        <p className="mt-3 rounded-md border border-line bg-panel px-3 py-2 text-sm">
+          Your trial includes {account.dailyLimit} AI cups a day{account.trialEnds ? ` until ${niceDate(account.trialEnds)}` : ""}; {account.rendersLeft} left today. Want {account.paidLimit} a day? It&apos;s {account.paidPrice}: text JM Media at 281-344-1772 or email purchasing@buyjmmedia.com.
+        </p>
+      )}
 
       <div className="mt-5 grid gap-5 lg:grid-cols-[380px_1fr]">
         {/* ------------------------------------------------ settings */}
         <div className="order-2 space-y-4 lg:order-1">
-          <section className={card}>
-            <h2 className="text-lg font-bold">Cup photo</h2>
-            <p className={hint}>A straight-on photo with the cup upright works best.</p>
-            <label className={`${btn} mt-3 inline-block cursor-pointer`}>
-              {photo ? "Use a different photo" : "Choose a photo"}
-              <input type="file" accept="image/*" className="sr-only" onChange={(e) => onPhoto(e.target.files?.[0])} />
-            </label>
-            {finding && <p className={`${hint} mt-2`}>Finding the cup…</p>}
-          </section>
+          {photo && (
+            <section className={card}>
+              <h2 className="text-lg font-bold">Cup photo</h2>
+              <label className={`${btn} mt-3 inline-block cursor-pointer`}>
+                Use a different photo
+                <input type="file" accept="image/*" className="sr-only" onChange={(e) => onPhoto(e.target.files?.[0])} />
+              </label>
+              {finding && <p className={`${hint} mt-2`}>Finding the cup…</p>}
+            </section>
+          )}
 
           <section className={card}>
             <h2 className="text-lg font-bold">What goes on it</h2>
@@ -522,7 +539,7 @@ function Studio({ token, rendersLeft, setRendersLeft, onSignOut }: { token: stri
                       <button onClick={laserize} disabled={!!busy || rendersLeft === 0} className={btn}>
                         {busy === "laser" ? "Redrawing, about a minute…" : "Redraw as clean laser art"}
                       </button>
-                      <p className={`${hint} mt-1`}>For photos and busy pictures. Uses 1 of today&apos;s AI renders.</p>
+                      <p className={`${hint} mt-1`}>For photos and busy pictures. Uses 1 AI cup.</p>
                     </div>
                   </>
                 )}
@@ -611,7 +628,7 @@ function Studio({ token, rendersLeft, setRendersLeft, onSignOut }: { token: stri
                 {!photo ? (
                   <label className="grid cursor-pointer place-items-center gap-3 p-10 text-center">
                     <span className="text-lg font-bold">Start with a photo of the cup</span>
-                    <span className={hint}>Then add a name or a logo and see it engraved.</span>
+                    <span className={hint}>A straight-on photo with the cup upright works best. Then add a name or a logo and see it engraved.</span>
                     <span className={primary}>Choose a photo</span>
                     <input type="file" accept="image/*" className="sr-only" onChange={(e) => onPhoto(e.target.files?.[0])} />
                   </label>
@@ -645,7 +662,7 @@ function Studio({ token, rendersLeft, setRendersLeft, onSignOut }: { token: stri
                   {busy === "render" ? "Rendering, about a minute…" : "Make a realistic render"}
                 </button>
                 <p className={hint}>
-                  {rendersLeft === 0 ? "Today's AI renders are used up. Previews and downloads still work." : `The preview is instant. A realistic render is a photo-quality version${rendersLeft != null ? `; ${rendersLeft} left today` : ""}.`}
+                  {rendersLeft === 0 ? "Today's AI cups are used up. Previews and downloads still work, and the count resets tomorrow." : `The preview is instant and free. A realistic render is a photo-quality version and uses 1 AI cup${rendersLeft != null && account?.plan !== "owner" ? `; ${rendersLeft} left today` : ""}.`}
                 </p>
               </div>
               <div className="mt-4 flex flex-wrap gap-2 border-t border-line pt-4">
