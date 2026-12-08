@@ -70,7 +70,16 @@ type Details = {
   dueDate: string;
   depositPercent: number;
   taxRatePercent: number;
+  // "Add payment link" tick box: the Pay online button + QR on the PDF and email.
+  paymentLink: boolean;
 };
+
+// Whether a record's PDF/email carries the pay link: a quote only when
+// showPaymentLink is set, an invoice unless hidePaymentLink is set
+// (see QuoteInput in lib/quote.ts).
+function hasPaymentLink(isInvoice: boolean, input?: QuoteInput): boolean {
+  return isInvoice ? !input?.hidePaymentLink : Boolean(input?.showPaymentLink);
+}
 
 // Stable id for a new line (job-folder mock-ups link to it).
 function newLineId(): string {
@@ -347,6 +356,11 @@ export default function QuoteFlow({ quoteId, startAdding = false }: { quoteId?: 
       dueDate: d.dueDate || undefined,
       depositPercent: d.depositPercent < 100 ? d.depositPercent : undefined,
       taxRatePercent: d.taxRatePercent > 0 ? d.taxRatePercent : undefined,
+      // Quotes opt in (showPaymentLink); invoices opt out (hidePaymentLink).
+      // Only the flag that applies to this record is touched.
+      ...(record?.status === "invoice"
+        ? { hidePaymentLink: d.paymentLink ? undefined : true }
+        : { showPaymentLink: d.paymentLink ? true : undefined }),
     };
     if (record) {
       const saved = await saveInput({ ...record.input, ...fields });
@@ -493,6 +507,9 @@ export default function QuoteFlow({ quoteId, startAdding = false }: { quoteId?: 
                   {termsLabel(paymentTerms, record.input.depositPercent ?? 100)}
                 </p>
                 <p className="text-sm text-admin-ink/70">{taxLabel(taxRates, record.input.taxRatePercent ?? 0)}</p>
+                <p className="text-sm text-admin-ink/70">
+                  {hasPaymentLink(Boolean(isInvoice), record.input) ? "Payment link added" : "No payment link"}
+                </p>
               </div>
               <div>
                 <h2 className="text-sm font-semibold text-admin-ink mb-2">Dates</h2>
@@ -655,6 +672,8 @@ function DetailsModal({
   const [dueDate, setDueDate] = useState(input?.dueDate?.slice(0, 10) ?? "");
   const [depositPercent, setDepositPercent] = useState(input?.depositPercent ?? 100);
   const [taxRatePercent, setTaxRatePercent] = useState<number | null>(input ? input.taxRatePercent ?? 0 : null);
+  const isInvoice = record?.status === "invoice";
+  const [paymentLink, setPaymentLink] = useState(() => hasPaymentLink(isInvoice, input));
   const [err, setErr] = useState<string | null>(null);
   const [adding, setAdding] = useState<{ name: string; contactName: string; email: string; phone: string } | null>(null);
   const [addBusy, setAddBusy] = useState(false);
@@ -719,7 +738,7 @@ function DetailsModal({
       return;
     }
     setErr(null);
-    const problem = await onSave({ customer, quoteDate, dueDate, depositPercent, taxRatePercent });
+    const problem = await onSave({ customer, quoteDate, dueDate, depositPercent, taxRatePercent, paymentLink });
     if (problem) setErr(problem);
   }
 
@@ -846,6 +865,23 @@ function DetailsModal({
                   <option key={t.id} value={t.ratePercent}>{t.label}</option>
                 ))}
               </select>
+            </div>
+            <div className="sm:col-span-2">
+              <label className="flex items-start gap-2 text-sm text-admin-ink cursor-pointer">
+                <input
+                  id="qf-paylink"
+                  type="checkbox"
+                  className="mt-0.5 h-4 w-4"
+                  checked={paymentLink}
+                  onChange={(e) => setPaymentLink(e.target.checked)}
+                />
+                <span>
+                  Add payment link
+                  <span className="block text-xs text-admin-ink/70">
+                    Puts the Pay online button and QR code on the {isInvoice ? "invoice" : "quote"} PDF and email.
+                  </span>
+                </span>
+              </label>
             </div>
             {err && <p role="alert" className="sm:col-span-2 text-sm text-red-700">{err}</p>}
             <div className="sm:col-span-2 flex justify-end gap-2 mt-1">
