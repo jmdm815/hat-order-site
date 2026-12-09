@@ -361,11 +361,10 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
     const angle = ANGLE[dir] + fine;
     const p: Place = { ...place, angle };
     if (!quad || !photo || !art) return { fullPlace: p, limited: false };
-    const rad = (angle * Math.PI) / 180;
+    // The design is drawn turned by its direction plus the cup's own lean, so test its real corners.
+    const rad = ((angle + (analysis?.found ? analysis.tiltDeg : 0)) * Math.PI) / 180;
     const ratio = art.canvas.height / art.canvas.width;
-    // Footprint of the turned design, as fractions of the photo, per unit of size.
-    const fw = ((Math.abs(Math.cos(rad)) + ratio * Math.abs(Math.sin(rad))) * photo.h) / photo.w;
-    const fh = Math.abs(Math.sin(rad)) + ratio * Math.abs(Math.cos(rad));
+    const cos = Math.cos(rad), sin = Math.sin(rad), k = photo.h / photo.w;
     const inside = (x: number, y: number) => {
       for (let i = 0; i < 4; i++) {
         const a = quad[i], b = quad[(i + 1) % 4];
@@ -374,8 +373,9 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
       return true;
     };
     const fits = (cx: number, cy: number, size: number) => {
-      const hw = (size * fw) / 2, hh = (size * fh) / 2;
-      return inside(cx - hw, cy - hh) && inside(cx + hw, cy - hh) && inside(cx + hw, cy + hh) && inside(cx - hw, cy + hh);
+      const a = size / 2, b = (size * ratio) / 2; // half length and half height, in photo heights
+      for (const [u, v] of [[-a, -b], [a, -b], [a, b], [-a, b]]) if (!inside(cx + (u * cos - v * sin) * k, cy + u * sin + v * cos)) return false;
+      return true;
     };
     const mid = { x: (quad[0].x + quad[1].x + quad[2].x + quad[3].x) / 4, y: (quad[0].y + quad[1].y + quad[2].y + quad[3].y) / 4 };
     let { size, cx, cy } = p;
@@ -402,7 +402,7 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
     }
     const limited = size < p.size - 1e-4 || Math.abs(cx - p.cx) > 1e-4 || Math.abs(cy - p.cy) > 1e-4;
     return { fullPlace: { ...p, size, cx, cy }, limited };
-  }, [place, dir, fine, quad, photo, art]);
+  }, [place, dir, fine, quad, photo, art, analysis]);
   const shown = useRef(fullPlace);
   shown.current = fullPlace;
 

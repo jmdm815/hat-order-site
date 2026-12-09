@@ -1,5 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from "crypto";
 import sharp from "sharp";
+import { traceWall } from "./tumbler-outline";
 import { put, list } from "@vercel/blob";
 import { NextRequest, NextResponse } from "next/server";
 import { AiMockupError, API, apiError, key } from "@/lib/ai-mockup";
@@ -322,6 +323,21 @@ export async function analyzeTumbler(photo: string): Promise<TumblerAnalysis> {
   const ex = Math.min(b.x + b.w, clamp((a.safe?.x ?? 0) + (a.safe?.w ?? 0))), ey = Math.min(b.y + b.h, clamp((a.safe?.y ?? 0) + (a.safe?.h ?? 0)));
   a.safe = ex - sx > b.w * 0.25 && ey - sy > b.h * 0.2 ? { x: sx, y: sy, w: ex - sx, h: ey - sy } : { x: b.x + b.w * 0.14, y: b.y + b.h * 0.08, w: b.w * 0.72, h: b.h * 0.84 };
   a.outline = usableOutline(a.outline, b);
+  // Measure the wall from the pixels themselves; that is far more exact than the vision pass's estimate. The estimate
+  // is only kept for cups the measuring can't follow (patterned, or the same color as what's behind them).
+  if (a.found) {
+    try {
+      const t = await traceWall(jpg, { x: b.x + b.w / 2, y: b.y + b.h / 2 }, a.safe);
+      if (t) {
+        const xs = [t.wall.tl.x, t.wall.tr.x, t.wall.br.x, t.wall.bl.x], ys = [t.wall.tl.y, t.wall.bl.y];
+        a.outline = t.outline;
+        a.tiltDeg = t.tiltDeg;
+        a.body = { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
+      }
+    } catch {
+      // keep the estimate
+    }
+  }
   return a;
 }
 
