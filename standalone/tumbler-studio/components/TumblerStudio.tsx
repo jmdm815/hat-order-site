@@ -8,7 +8,8 @@ const API = (process.env.NEXT_PUBLIC_TUMBLER_API ?? "https://hat-order-site.verc
 const TOKEN_KEY = "jm-tumbler-token";
 
 type Photo = { img: HTMLImageElement; w: number; h: number; url: string };
-type Analysis = { found: boolean; body: Body; safe?: Body; tiltDeg: number; finish: string; tone: "dark" | "light"; colorName: string; note: string };
+type Pt = { x: number; y: number };
+type Analysis = { found: boolean; body: Body; safe?: Body; outline?: { tl: Pt; tr: Pt; br: Pt; bl: Pt }; tiltDeg: number; finish: string; tone: "dark" | "light"; colorName: string; note: string };
 type Account = { name: string; plan: "trial" | "paid" | "owner"; trialEnds: string | null; dailyLimit: number; rendersLeft: number; paidLimit: number; paidPrice: string };
 type LibraryItem = { id: string; name: string; kind: "preview" | "realistic"; createdAt: string; thumb: string };
 type Direction = "up" | "down" | "flat";
@@ -350,22 +351,58 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
 
   // The engravable area for this cup. The design is always kept inside it: too big shrinks to fit, too far slides back.
   const safe = analysis?.found && analysis.safe && photo ? analysis.safe : null;
+  // When the cup's own shape is known the area is four corners that lean and taper with the cup; otherwise a plain rectangle.
+  const quad = useMemo<Pt[] | null>(() => {
+    const o = analysis?.found && photo ? analysis.outline : null;
+    if (o) return [o.tl, o.tr, o.br, o.bl];
+    return safe ? [{ x: safe.x, y: safe.y }, { x: safe.x + safe.w, y: safe.y }, { x: safe.x + safe.w, y: safe.y + safe.h }, { x: safe.x, y: safe.y + safe.h }] : null;
+  }, [analysis, photo, safe]);
   const { fullPlace, limited } = useMemo(() => {
     const angle = ANGLE[dir] + fine;
     const p: Place = { ...place, angle };
-    if (!safe || !photo || !art) return { fullPlace: p, limited: false };
+    if (!quad || !photo || !art) return { fullPlace: p, limited: false };
     const rad = (angle * Math.PI) / 180;
     const ratio = art.canvas.height / art.canvas.width;
     // Footprint of the turned design, as fractions of the photo, per unit of size.
     const fw = ((Math.abs(Math.cos(rad)) + ratio * Math.abs(Math.sin(rad))) * photo.h) / photo.w;
     const fh = Math.abs(Math.sin(rad)) + ratio * Math.abs(Math.cos(rad));
-    const size = Math.min(p.size, safe.w / fw, safe.h / fh);
-    const hw = (size * fw) / 2, hh = (size * fh) / 2;
-    const cx = Math.min(safe.x + safe.w - hw, Math.max(safe.x + hw, p.cx));
-    const cy = Math.min(safe.y + safe.h - hh, Math.max(safe.y + hh, p.cy));
+    const inside = (x: number, y: number) => {
+      for (let i = 0; i < 4; i++) {
+        const a = quad[i], b = quad[(i + 1) % 4];
+        if ((b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x) < -1e-9) return false;
+      }
+      return true;
+    };
+    const fits = (cx: number, cy: number, size: number) => {
+      const hw = (size * fw) / 2, hh = (size * fh) / 2;
+      return inside(cx - hw, cy - hh) && inside(cx + hw, cy - hh) && inside(cx + hw, cy + hh) && inside(cx - hw, cy + hh);
+    };
+    const mid = { x: (quad[0].x + quad[1].x + quad[2].x + quad[3].x) / 4, y: (quad[0].y + quad[1].y + quad[2].y + quad[3].y) / 4 };
+    let { size, cx, cy } = p;
+    if (!fits(cx, cy, size)) {
+      // Too big to fit anywhere: shrink it at the middle of the area.
+      if (!fits(mid.x, mid.y, size)) {
+        let lo = 0, hi = size;
+        for (let i = 0; i < 18; i++) {
+          const m = (lo + hi) / 2;
+          if (fits(mid.x, mid.y, m)) lo = m;
+          else hi = m;
+        }
+        size = lo;
+      }
+      // Slide it back toward the middle only as far as needed.
+      let lo = 0, hi = 1;
+      for (let i = 0; i < 18; i++) {
+        const t = (lo + hi) / 2;
+        if (fits(p.cx + (mid.x - p.cx) * t, p.cy + (mid.y - p.cy) * t, size)) hi = t;
+        else lo = t;
+      }
+      cx = p.cx + (mid.x - p.cx) * hi;
+      cy = p.cy + (mid.y - p.cy) * hi;
+    }
     const limited = size < p.size - 1e-4 || Math.abs(cx - p.cx) > 1e-4 || Math.abs(cy - p.cy) > 1e-4;
     return { fullPlace: { ...p, size, cx, cy }, limited };
-  }, [place, dir, fine, safe, photo, art]);
+  }, [place, dir, fine, quad, photo, art]);
   const shown = useRef(fullPlace);
   shown.current = fullPlace;
 
@@ -399,19 +436,23 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
     const id = requestAnimationFrame(() => {
       draw(c, view === "original" ? null : (art?.canvas ?? null));
       // On-screen guide only: never part of a download or a render.
-      if (safe && view === "preview") {
+      if (quad && view === "preview") {
         const ctx = c.getContext("2d")!;
         const u = Math.max(1, photo.w / 520);
         const on = touching || limited;
         ctx.save();
         ctx.strokeStyle = on ? "rgba(235,52,40,0.95)" : "rgba(235,52,40,0.32)";
         ctx.lineWidth = on ? 2.4 * u : 1.2 * u;
-        ctx.strokeRect(safe.x * photo.w, safe.y * photo.h, safe.w * photo.w, safe.h * photo.h);
+        ctx.lineJoin = "round";
+        ctx.beginPath();
+        quad.forEach((q, i) => (i ? ctx.lineTo(q.x * photo.w, q.y * photo.h) : ctx.moveTo(q.x * photo.w, q.y * photo.h)));
+        ctx.closePath();
+        ctx.stroke();
         ctx.restore();
       }
     });
     return () => cancelAnimationFrame(id);
-  }, [draw, art, photo, view, safe, touching, limited]);
+  }, [draw, art, photo, view, quad, touching, limited]);
 
   async function onPhoto(file: File | undefined) {
     if (!file) return;
@@ -440,7 +481,8 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
         if (a.found && a.body.w > 0.05 && a.body.h > 0.05) {
           setAnalysis(a);
           const z = a.safe ?? a.body;
-          setPlace((s) => ({ ...s, cx: z.x + z.w / 2, cy: z.y + z.h / 2, size: Math.min(0.8, z.h * 0.7) }));
+          const o = a.outline;
+          setPlace((s) => ({ ...s, cx: o ? (o.tl.x + o.tr.x + o.br.x + o.bl.x) / 4 : z.x + z.w / 2, cy: o ? (o.tl.y + o.tr.y + o.br.y + o.bl.y) / 4 : z.y + z.h / 2, size: Math.min(0.8, z.h * 0.7) }));
           if (a.note) setMsg({ kind: "info", text: a.note });
         } else {
           setMsg({ kind: "info", text: "Couldn't find the cup on its own. Drag the design into place and set the curve by hand." });
@@ -636,7 +678,15 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
   // Snap the design to a spot in the engravable area (or the cup / photo when no area was found).
   function snap(col: -1 | 0 | 1, row: -1 | 0 | 1) {
     if (!photo) return;
-    const r = safe ?? (analysis?.found ? analysis.body : { x: 0.08, y: 0.08, w: 0.84, h: 0.84 });
+    if (quad) {
+      // Aim at that spot of the outline; the fit above pulls the design just far enough inside.
+      const u = (col + 1) / 2, v = (row + 1) / 2;
+      const top = { x: quad[0].x + (quad[1].x - quad[0].x) * u, y: quad[0].y + (quad[1].y - quad[0].y) * u };
+      const bottom = { x: quad[3].x + (quad[2].x - quad[3].x) * u, y: quad[3].y + (quad[2].y - quad[3].y) * u };
+      setPlace((s) => ({ ...s, cx: top.x + (bottom.x - top.x) * v, cy: top.y + (bottom.y - top.y) * v }));
+      return;
+    }
+    const r = analysis?.found ? analysis.body : { x: 0.08, y: 0.08, w: 0.84, h: 0.84 };
     const p = shown.current;
     const rad = (p.angle * Math.PI) / 180;
     const ratio = art ? art.canvas.height / art.canvas.width : 0.3;

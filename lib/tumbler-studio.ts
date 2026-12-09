@@ -230,6 +230,8 @@ export type TumblerAnalysis = {
   body: { x: number; y: number; w: number; h: number };
   /** Where engraving is allowed: inside the body, clear of grooves, rims and the curved edges. */
   safe: { x: number; y: number; w: number; h: number };
+  /** The same area as four corners that follow the cup's own side edges (it leans and tapers with the cup). Absent when unusable. */
+  outline?: { tl: Pt; tr: Pt; br: Pt; bl: Pt };
   tiltDeg: number;
   finish: "powder-coat" | "brushed-stainless" | "polished-stainless" | "frosted-glass" | "anodized" | "other";
   tone: "dark" | "light";
@@ -237,10 +239,13 @@ export type TumblerAnalysis = {
   note: string;
 };
 
+type Pt = { x: number; y: number };
+const PT_SCHEMA = { type: "object", additionalProperties: false, required: ["x", "y"], properties: { x: { type: "number" }, y: { type: "number" } } };
+
 const ANALYSIS_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["found", "body", "safe", "tiltDeg", "finish", "tone", "colorName", "note"],
+  required: ["found", "body", "safe", "outline", "tiltDeg", "finish", "tone", "colorName", "note"],
   properties: {
     found: { type: "boolean" },
     body: {
@@ -255,6 +260,7 @@ const ANALYSIS_SCHEMA = {
       required: ["x", "y", "w", "h"],
       properties: { x: { type: "number" }, y: { type: "number" }, w: { type: "number" }, h: { type: "number" } },
     },
+    outline: { type: "object", additionalProperties: false, required: ["tl", "tr", "br", "bl"], properties: { tl: PT_SCHEMA, tr: PT_SCHEMA, br: PT_SCHEMA, bl: PT_SCHEMA } },
     tiltDeg: { type: "number" },
     finish: { type: "string", enum: ["powder-coat", "brushed-stainless", "polished-stainless", "frosted-glass", "anodized", "other"] },
     tone: { type: "string", enum: ["dark", "light"] },
@@ -273,7 +279,13 @@ export async function analyzeTumbler(photo: string): Promise<TumblerAnalysis> {
     "single-color wall: stay completely clear of any grooves, ribs, rings, ridges, steps, textured or grip bands (often near the " +
     "bottom), the metal rim, the lid, the base, a handle and anything covering the cup such as fingers. Leave a margin of about " +
     "6% of the wall height above and below, and keep it to roughly the middle 72% of the cup's width at that height (on a tapered " +
-    "cup use the narrower end), centered on the cup, because the sides curve away. `tiltDeg`: how many degrees the " +
+    "cup use the narrower end), centered on the cup, because the sides curve away. " +
+    "Return `outline`: that same engravable area as four corner points (tl, tr, br, bl; x,y as fractions of the image) that FOLLOW " +
+    "THE CUP'S OWN SHAPE in the photo instead of a straight box: the left side of the outline runs parallel to the cup's visible left " +
+    "edge and the right side parallel to its visible right edge, so the outline leans when the cup leans and narrows where the cup " +
+    "tapers. At every height each side sits inside the cup, inset from the cup's visible edge by about 14% of the cup's width at " +
+    "that height. The top and bottom follow the same limits as `safe` (clear of the rim, lid, base and any grooves or bands). " +
+    "Every point of the outline must be on the cup's plain wall, never on the background. `tiltDeg`: how many degrees the " +
     "tumbler leans clockwise from vertical (0 if upright). `finish`: its surface. `tone`: whether the surface is dark or light. " +
     "`colorName`: a short plain color name. `note`: one short sentence about anything that could make a mockup hard " +
     "(strong glare, hand covering it, existing logo), or an empty string. If there is no tumbler, set found=false.";
@@ -309,7 +321,26 @@ export async function analyzeTumbler(photo: string): Promise<TumblerAnalysis> {
   const sx = Math.max(b.x, clamp(a.safe?.x)), sy = Math.max(b.y, clamp(a.safe?.y));
   const ex = Math.min(b.x + b.w, clamp((a.safe?.x ?? 0) + (a.safe?.w ?? 0))), ey = Math.min(b.y + b.h, clamp((a.safe?.y ?? 0) + (a.safe?.h ?? 0)));
   a.safe = ex - sx > b.w * 0.25 && ey - sy > b.h * 0.2 ? { x: sx, y: sy, w: ex - sx, h: ey - sy } : { x: b.x + b.w * 0.14, y: b.y + b.h * 0.08, w: b.w * 0.72, h: b.h * 0.84 };
+  a.outline = usableOutline(a.outline, b);
   return a;
+}
+
+/** Keep the four-corner outline only when it is a sensible convex shape on the cup; otherwise the plain rectangle is used. */
+function usableOutline(o: TumblerAnalysis["outline"], b: TumblerAnalysis["body"]): TumblerAnalysis["outline"] {
+  if (!o?.tl || !o.tr || !o.br || !o.bl) return undefined;
+  const c = (p: Pt): Pt => ({ x: Math.min(1, Math.max(0, Number(p?.x) || 0)), y: Math.min(1, Math.max(0, Number(p?.y) || 0)) });
+  const q = [c(o.tl), c(o.tr), c(o.br), c(o.bl)];
+  let area = 0;
+  for (let i = 0; i < 4; i++) {
+    const p0 = q[i], p1 = q[(i + 1) % 4], p2 = q[(i + 2) % 4];
+    if ((p1.x - p0.x) * (p2.y - p1.y) - (p1.y - p0.y) * (p2.x - p1.x) <= 0) return undefined; // not convex / wrong order
+    area += p0.x * p1.y - p1.x * p0.y;
+  }
+  area = Math.abs(area) / 2;
+  const pad = 0.04;
+  const near = q.every((p) => p.x >= b.x - pad && p.x <= b.x + b.w + pad && p.y >= b.y - pad && p.y <= b.y + b.h + pad);
+  if (!near || area < b.w * b.h * 0.15) return undefined;
+  return { tl: q[0], tr: q[1], br: q[2], bl: q[3] };
 }
 
 // ---------------------------------------------------------------- 2. realistic render
