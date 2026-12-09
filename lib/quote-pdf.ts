@@ -846,8 +846,11 @@ export async function renderQuotePdf(
       const styles = new Set(group.lines.map((l) => `${l.styleNumber ?? l.productName ?? ""}|${l.colorName ?? ""}`)).size;
       const headTop = doc.y;
       const rightW = 170;
-      const title = first.decorationLabel
-        ? `${first.decorationLabel}${first.priceColumnLabel ? ` (${first.priceColumnLabel})` : ""}`
+      // Customer copies show the line's custom decoration name when it has
+      // one; the internal copy and the work order keep the real type.
+      const decoName = internal || workOrder ? first.decorationLabel : (first.decorationDisplayName ?? first.decorationLabel);
+      const title = decoName
+        ? `${decoName}${first.priceColumnLabel ? ` (${first.priceColumnLabel})` : ""}`
         : nonGarmentGroup
           ? "Items"
           : "Garment only — no decoration";

@@ -164,7 +164,7 @@ function toCustomerSummary(record: QuoteRecord): CustomerInvoiceSummary {
         .map((d) => d.trim())
         .filter(Boolean),
       colorName: l.customerSupplied ? undefined : l.colorName,
-      decorationLabel: l.decorationLabel,
+      decorationLabel: l.decorationDisplayName ?? l.decorationLabel, // customer-facing name
       priceColumnLabel: l.priceColumnLabel,
       quantity: l.quantity,
       subtotal: l.subtotal,

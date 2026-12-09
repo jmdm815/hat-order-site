@@ -59,6 +59,7 @@ type LineDraft = {
   lineItem: number;
   taxable: boolean;
   personalization: string;
+  decorationName: string; // what the customer sees instead of the decoration's own name ("" = use it)
   styles: StyleDraft[];
 };
 
@@ -180,7 +181,7 @@ function freeLineItem(lines: QuoteLineInput[], skip: number[], decorationId: str
 }
 
 function blankDraft(): LineDraft {
-  return { indexes: [], decorationId: "", priceColumnId: "", lineItem: 0, taxable: true, personalization: "", styles: [blankStyle()] };
+  return { indexes: [], decorationId: "", priceColumnId: "", lineItem: 0, taxable: true, personalization: "", decorationName: "", styles: [blankStyle()] };
 }
 
 function draftFromGroup(lines: QuoteLineInput[], indexes: number[]): LineDraft {
@@ -192,6 +193,7 @@ function draftFromGroup(lines: QuoteLineInput[], indexes: number[]): LineDraft {
     lineItem: first.lineItem ?? 0,
     taxable: indexes.every((i) => lines[i].taxable !== false),
     personalization: first.personalization ?? "",
+    decorationName: first.decorationName ?? "",
     styles: indexes.map((i) => styleFromLine(lines[i])),
   };
 }
@@ -239,6 +241,9 @@ function linesFromDraft(d: LineDraft, allLines: QuoteLineInput[], sizeOrders: Re
     };
     if (lineItem) line.lineItem = lineItem;
     else delete line.lineItem;
+    // Every garment in the line item carries the same customer-facing name.
+    if (d.decorationId && d.decorationName.trim()) line.decorationName = d.decorationName.trim();
+    else delete line.decorationName;
     // "Location details" lives on the first garment; others keep their own.
     if (out.length === 0) line.personalization = d.personalization.trim() || undefined;
     out.push(line);
@@ -926,7 +931,9 @@ function LineSummary({
   const first = lines[0];
   const firstResult = results[0];
   const manual = Boolean(first.customerSupplied);
-  const title = firstResult?.decorationLabel ?? (manual ? "Custom item" : "Garment only");
+  const title = firstResult?.decorationDisplayName
+    ? `${firstResult.decorationDisplayName} (${firstResult.decorationLabel})`
+    : (firstResult?.decorationLabel ?? (manual ? "Custom item" : "Garment only"));
   const quantity = lines.reduce((n, l, i) => n + (results[i]?.quantity ?? l.sizes.reduce((q, s) => q + s.quantity, 0)), 0);
   const priced = results.every(Boolean);
   const total = results.reduce((n, r) => n + (r?.subtotal ?? 0), 0);
@@ -1198,6 +1205,20 @@ function LineEditor({
           <label className={labelCls} htmlFor="qf-details">Location details (optional)</label>
           <input id="qf-details" className={fieldCls} placeholder="e.g. front center and full back" value={draft.personalization} onChange={(e) => setDraft({ ...draft, personalization: e.target.value })} />
         </div>
+        {draft.decorationId && (
+          <div className="md:col-span-4">
+            <label className={labelCls} htmlFor="qf-deco-name">Name the customer sees (optional)</label>
+            <input
+              id="qf-deco-name"
+              className={fieldCls}
+              maxLength={60}
+              placeholder={decorations.find((d) => d.id === draft.decorationId)?.label ?? ""}
+              value={draft.decorationName}
+              onChange={(e) => setDraft({ ...draft, decorationName: e.target.value })}
+            />
+            <p className="mt-1 text-xs text-admin-ink/70">Changes the wording on the quote, invoice and pay page only. Pricing and the work order stay the same.</p>
+          </div>
+        )}
       </div>
 
       <div className="mt-4 space-y-3">

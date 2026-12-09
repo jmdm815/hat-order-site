@@ -169,6 +169,7 @@ function summarizeComputed(c: Json | undefined) {
     lines: lines.map((l) => ({
       item: [l.styleNumber, l.productName, l.colorName].filter(Boolean).join(" · ") || l.itemDescription,
       decoration: [l.decorationLabel, l.priceColumnLabel].filter(Boolean).join(", ") || undefined,
+      ...(l.decorationDisplayName ? { decorationShownToCustomerAs: l.decorationDisplayName } : {}),
       sizes: ((l.sizes as Json[]) ?? []).map((s) => ({ size: s.size, qty: s.quantity, unitPrice: round(s.unitPrice), total: round(s.lineTotal) })),
       quantity: l.quantity,
       subtotal: round(l.subtotal),
@@ -237,6 +238,7 @@ const QUOTE_INPUT_DOC = `Quote input object (same as the admin Quote Builder):
     sizes: [{ size: "L", quantity: 5 }],
     decorationId?: "embroidered" | "screen-print" | "uv-patch" | ...  (ids from get_product),
     priceColumnId?: e.g. "stitch-0-12000"  (the decoration's price column, e.g. stitch band),
+    decorationName?: string  (what the customer sees instead of the decoration's own name, e.g. "Print" on a digital-print line; pricing is unchanged),
     personalization?: string, optional?: boolean, lineItem?: number,
     customerSupplied?: true + itemDescription + itemType ("apparel"|"hat"|"other") for items the customer brings in
   }],

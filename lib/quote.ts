@@ -127,6 +127,12 @@ export type QuoteLineInput = {
   // "use the computed decoration price" exactly as before this field
   // existed.
   decorationUnitPriceOverride?: number;
+  // What the customer sees as this line's decoration name (quote/invoice
+  // PDF, pay page, payment link), e.g. "Print" for a Digital Print line.
+  // Display only: the decoration type, its pricing and everything internal
+  // (jobs board, work order, production sheet) keep using decorationId.
+  // Absent = show the decoration type's own label.
+  decorationName?: string;
   // Free text printed under this item on the quote/invoice, e.g.
   // "Names on side: Tex-Mex Jefe, Blew, Aidan". Any extra charge for it is
   // folded into the decoration price (decorationUnitPriceOverride), not
@@ -263,6 +269,10 @@ export type QuoteLineResult = {
   colorName: string;
   decorationId?: string;
   decorationLabel?: string;
+  // Set only when the line has a custom customer-facing name (see
+  // QuoteLineInput.decorationName). Customer-facing output shows this in
+  // place of decorationLabel; internal views keep decorationLabel.
+  decorationDisplayName?: string;
   priceColumnId?: string;
   priceColumnLabel?: string;
   personalization?: string; // see QuoteLineInput.personalization
@@ -419,6 +429,9 @@ export function isValidQuoteInput(body: unknown): body is QuoteInput {
       return false;
     }
     if (l.personalization !== undefined && (typeof l.personalization !== "string" || l.personalization.length > 500)) {
+      return false;
+    }
+    if (l.decorationName !== undefined && (typeof l.decorationName !== "string" || l.decorationName.length > 60)) {
       return false;
     }
     if (l.lineItem !== undefined && (!Number.isInteger(l.lineItem) || (l.lineItem as number) < 0 || (l.lineItem as number) > 99)) {
@@ -614,6 +627,7 @@ export function computeQuote(
         manualSource: line.manualSource,
         decorationId: line.decorationId,
         decorationLabel: decoration?.label,
+        ...(decoration && line.decorationName?.trim() ? { decorationDisplayName: line.decorationName.trim() } : {}),
         priceColumnId: line.priceColumnId,
         priceColumnLabel,
         personalization: line.personalization?.trim() || undefined,
@@ -687,6 +701,7 @@ export function computeQuote(
       colorName: color.colorName,
       decorationId: line.decorationId,
       decorationLabel: decoration?.label,
+      ...(decoration && line.decorationName?.trim() ? { decorationDisplayName: line.decorationName.trim() } : {}),
       priceColumnId: line.priceColumnId,
       priceColumnLabel,
       personalization: line.personalization?.trim() || undefined,
