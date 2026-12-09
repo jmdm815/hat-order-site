@@ -208,6 +208,25 @@ export default function AdminShell({ active, children }: { active?: string; chil
   const [open, setOpen] = useState(false);
   const [labels, setLabels] = useState<Record<string, string>>({});
   const [sanmarProblems, setSanmarProblems] = useState<string[]>([]);
+  const [sanmarChecking, setSanmarChecking] = useState(false);
+  const [sanmarNote, setSanmarNote] = useState("");
+
+  // "Check now" on the banner: re-runs the SanMar check (services + bot sign-in) and shows the fresh result.
+  async function checkSanmarNow() {
+    setSanmarChecking(true);
+    setSanmarNote("");
+    try {
+      const r = await fetch("/api/admin/sanmar-health?bot=1", { method: "POST" });
+      if (!r.ok) throw new Error();
+      const d = (await r.json()) as { problems?: string[] };
+      setSanmarProblems(d.problems ?? []);
+      setSanmarNote((d.problems ?? []).length ? "Checked just now. Still not right." : "SanMar check passed just now. Pricing and the bot are working.");
+    } catch {
+      setSanmarNote("The check couldn't run. Try again in a minute.");
+    } finally {
+      setSanmarChecking(false);
+    }
+  }
 
   // SanMar pricing/bot status from the daily check (lib/sanmar-health.ts).
   useEffect(() => {
@@ -327,6 +346,17 @@ export default function AdminShell({ active, children }: { active?: string; chil
                 ))}
               </ul>
               <p className="mt-1 mb-0 text-xs">Quotes keep using your saved SanMar account prices (up to 14 days old) until this is fixed. Never list price.</p>
+              <div className="mt-2 flex flex-wrap items-center gap-3">
+                <button type="button" onClick={checkSanmarNow} disabled={sanmarChecking} className="rounded-md border border-red-700 bg-white px-3 py-1.5 text-sm font-semibold text-red-900 hover:bg-red-100 disabled:opacity-60">
+                  {sanmarChecking ? "Checking, up to a minute…" : "Check now"}
+                </button>
+                {sanmarNote && <span className="text-xs font-semibold">{sanmarNote}</span>}
+              </div>
+            </div>
+          )}
+          {sanmarProblems.length === 0 && sanmarNote && (
+            <div role="status" className="mb-4 rounded-lg border border-green-600 bg-green-50 px-4 py-3 text-sm font-semibold text-green-900">
+              {sanmarNote}
             </div>
           )}
           {children}
