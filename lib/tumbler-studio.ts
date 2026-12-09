@@ -50,13 +50,14 @@ export function preflight(req: NextRequest) {
 // customer. The password alone identifies the account — no user name to type:
 //   [{ "id": "og-design", "name": "OG Design Services", "password": "…",
 //      "plan": "trial", "trialEnds": "2026-12-15" }]
-// plan "trial": 10 AI cups a day until the end of trialEnds (Central time).
+// plan "trial": 5 AI images a day until the end of trialEnds (Central time). The app shows no plan or upgrade wording;
+//               people only hear about the limit once they reach it.
 // plan "paid":  50 AI cups a day ($10 a month, switched on by hand for now).
 // plan "owner": JM Media's own sign-in, only held back by the overall cap.
 // "dailyLimit" overrides the plan's number for one account.
 export type Plan = "trial" | "paid" | "owner";
 export type Account = { id: string; name: string; password: string; plan: Plan; trialEnds?: string; dailyLimit?: number };
-export const PLAN_LIMIT: Record<Plan, number> = { trial: 10, paid: 50, owner: 100000 };
+export const PLAN_LIMIT: Record<Plan, number> = { trial: 5, paid: 50, owner: 100000 };
 export const PAID_PRICE = "$10 a month";
 
 function accounts(): Account[] {
@@ -77,7 +78,7 @@ function accounts(): Account[] {
 const today = () => new Date().toLocaleDateString("en-CA", { timeZone: "America/Chicago" });
 export const accountLimit = (a: Account) => (Number.isFinite(a.dailyLimit) && (a.dailyLimit as number) > 0 ? Math.floor(a.dailyLimit as number) : PLAN_LIMIT[a.plan]);
 export const trialOver = (a: Account) => a.plan === "trial" && !!a.trialEnds && today() > a.trialEnds;
-const TRIAL_OVER = `Your free trial has ended. To keep going (50 cups a day for ${PAID_PRICE}), text JM Media at 281-344-1772 or email purchasing@buyjmmedia.com.`;
+const TRIAL_OVER = "Your access to the studio has ended. To keep going, text JM Media at 281-344-1772 or email purchasing@buyjmmedia.com.";
 
 function safeEqual(a: string, b: string): boolean {
   return timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
@@ -129,7 +130,7 @@ export function loginLimited(req: NextRequest): boolean {
 // ---------------------------------------------------------------- daily allowance
 // One AI image (realistic render or laser redraw) = one cup. Counted per
 // account per day, with an overall cap across everyone as a safety net.
-const USAGE_PATH = "tumbler-studio-usage.json";
+const USAGE_PATH = "tumbler-studio-usage-2.json"; // renamed 2026-12-08 to start every count over
 type Usage = { day: string; total: number; by: Record<string, number> };
 let memUsage: Usage = { day: "", total: 0, by: {} };
 export const dailyLimit = () => {
@@ -161,8 +162,7 @@ export async function usageLeft(a: Account): Promise<number> {
 export async function spendOne(a: Account): Promise<number> {
   const u = await readUsage();
   if ((u.by[a.id] ?? 0) >= accountLimit(a)) {
-    const more = a.plan === "trial" ? ` Need more? 50 cups a day is ${PAID_PRICE}: text JM Media at 281-344-1772.` : "";
-    throw new AiMockupError(`You've used today's ${accountLimit(a)} AI cups. Instant previews still work, and the count resets tomorrow.${more}`, 429);
+    throw new AiMockupError(`You've reached today's limit of ${accountLimit(a)} AI images. Instant previews still work, and the limit resets tomorrow.`, 429);
   }
   if (u.total >= dailyLimit()) throw new AiMockupError("The studio's AI renders are used up for today. Instant previews still work; renders are back tomorrow.", 429);
   const next: Usage = { day: u.day, total: u.total + 1, by: { ...u.by, [a.id]: (u.by[a.id] ?? 0) + 1 } };

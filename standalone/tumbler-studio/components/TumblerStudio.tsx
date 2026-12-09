@@ -88,9 +88,9 @@ async function save(blob: Blob, name: string) {
   }
   saveAsFile(blob, name);
 }
-const niceDate = (iso: string) => new Date(`${iso}T12:00:00`).toLocaleDateString(undefined, { month: "long", day: "numeric" });
 const slug = (s: string) => s.trim().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "").slice(0, 40) || "design";
 
+const LIMIT_REACHED = "You've reached today's limit of AI images. Previews and downloads still work, and the limit resets tomorrow.";
 const label = "block text-sm font-semibold text-ink";
 const hint = "text-sm text-muted";
 const card = "rounded-lg border border-line bg-panel p-3 lg:p-4";
@@ -707,7 +707,7 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
                   {busy === "render" ? "Rendering, about a minute…" : "Make a realistic render"}
                 </button>
                 <p className={hint}>
-                  {rendersLeft === 0 ? "Today's AI cups are used up. Previews and downloads still work, and the count resets tomorrow." : `The preview is instant and free. A realistic render is a photo-quality version and uses 1 AI cup${rendersLeft != null && account?.plan !== "owner" ? `; ${rendersLeft} left today` : ""}.`}
+                  {rendersLeft === 0 ? LIMIT_REACHED : "The preview is instant and free. A realistic render is a photo-quality version."}
                 </p>
               </div>
               <div className="mt-4 flex flex-wrap gap-2 border-t border-line pt-4">
@@ -780,7 +780,6 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
           {account && (
             <div className="text-right">
               <p className="text-sm font-bold leading-tight">{account.name}</p>
-              <p className="text-xs text-muted max-lg:hidden">{account.plan === "trial" ? (account.trialEnds ? `Free trial until ${niceDate(account.trialEnds)}` : "Free trial") : account.plan === "paid" ? `${account.dailyLimit} cups a day` : "Owner"}</p>
             </div>
           )}
           <button onClick={onSignOut} className={`${btn} whitespace-nowrap max-lg:px-2 max-lg:py-1 max-lg:text-xs`}>
@@ -788,11 +787,6 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
           </button>
         </div>
       </header>
-      {account?.plan === "trial" && (
-        <p className="mt-3 rounded-md border border-line bg-panel px-3 py-2 text-sm max-lg:hidden">
-          Your trial includes {account.dailyLimit} AI cups a day{account.trialEnds ? ` until ${niceDate(account.trialEnds)}` : ""}; {account.rendersLeft} left today. Want {account.paidLimit} a day? It&apos;s {account.paidPrice}: text JM Media at 281-344-1772 or email purchasing@buyjmmedia.com.
-        </p>
-      )}
 
       <div className="mt-2 flex min-h-0 flex-1 flex-col gap-2 lg:mt-5 lg:grid lg:grid-cols-[380px_1fr] lg:gap-5">
         {/* ------------------------------------------------ settings */}
@@ -818,7 +812,7 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
                     </button>
                   )}
                 </div>
-                <p className={`${hint} mt-1`}>Uses 1 AI cup.</p>
+                {rendersLeft === 0 && <p className={`${hint} mt-1`}>{LIMIT_REACHED}</p>}
                 {clean && mine && (
                   <div className="mt-3">
                     <span className={label}>Showing</span>
@@ -913,7 +907,7 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
                           Save laser art
                         </button>
                       )}
-                      <p className={`${hint} mt-1`}>For photos and busy pictures. Uses 1 AI cup.</p>
+                      <p className={`${hint} mt-1`}>{rendersLeft === 0 ? LIMIT_REACHED : "For photos and busy pictures."}</p>
                     </div>
                   </>
                 )}
