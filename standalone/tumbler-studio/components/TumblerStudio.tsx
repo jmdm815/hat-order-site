@@ -12,6 +12,10 @@ type Analysis = { found: boolean; body: Body; safe?: Body; tiltDeg: number; fini
 type Account = { name: string; plan: "trial" | "paid" | "owner"; trialEnds: string | null; dailyLimit: number; rendersLeft: number; paidLimit: number; paidPrice: string };
 type LibraryItem = { id: string; name: string; kind: "preview" | "realistic"; createdAt: string; thumb: string };
 type Direction = "up" | "down" | "flat";
+type Tab = "cup" | "design" | "place" | "look" | "save";
+const TABS: [Tab, string][] = [["cup", "Cup"], ["design", "Design"], ["place", "Place"], ["look", "Look"], ["save", "Save"]];
+/** On phones only the chosen tab's settings show; on wide screens everything shows. */
+const only = (on: boolean) => (on ? "" : "max-lg:hidden");
 const ANGLE: Record<Direction, number> = { up: -90, down: 90, flat: 0 };
 
 const store = {
@@ -72,7 +76,7 @@ const slug = (s: string) => s.trim().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^
 
 const label = "block text-sm font-semibold text-ink";
 const hint = "text-sm text-muted";
-const card = "rounded-lg border border-line bg-panel p-4";
+const card = "rounded-lg border border-line bg-panel p-3 lg:p-4";
 const btn = "rounded-md border border-line bg-white px-3 py-2 text-sm font-semibold text-ink hover:border-ink disabled:opacity-50 disabled:hover:border-line";
 const primary = "rounded-md bg-laser px-4 py-2.5 text-sm font-semibold text-white hover:bg-laser-deep disabled:opacity-50";
 const seg = (on: boolean) => `rounded-md border px-3 py-2 text-sm font-semibold ${on ? "border-laser bg-laser text-white" : "border-line bg-white text-ink hover:border-ink"}`;
@@ -189,6 +193,7 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
   const [strength, setStrength] = useState(0.9);
 
   const [view, setView] = useState<"preview" | "ai" | "original">("preview");
+  const [tab, setTab] = useState<Tab>("design"); // phones show one group of settings at a time, under the mockup
   const [ai, setAi] = useState<{ url: string; key: string } | null>(null);
   const [busy, setBusy] = useState<"" | "render" | "laser" | "zip" | "cup">("");
   const [msg, setMsg] = useState<{ kind: "error" | "info"; text: string } | null>(null);
@@ -619,275 +624,8 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
   const canRender = !!photo && !!art && !busy && rendersLeft !== 0;
   const missing = art && "missing" in art && art.missing?.length ? art.missing : null;
 
-  return (
-    <main className="mx-auto max-w-[1280px] px-4 pb-16 pt-5">
-      <header className="flex items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold leading-tight">Tumbler mockup studio</h1>
-          <p className={hint}>Laser engraving previews, one tone, no color.</p>
-        </div>
-        <div className="flex items-center gap-3">
-          {account && (
-            <div className="text-right">
-              <p className="text-sm font-bold leading-tight">{account.name}</p>
-              <p className="text-xs text-muted">{account.plan === "trial" ? (account.trialEnds ? `Free trial until ${niceDate(account.trialEnds)}` : "Free trial") : account.plan === "paid" ? `${account.dailyLimit} cups a day` : "Owner"}</p>
-            </div>
-          )}
-          <button onClick={onSignOut} className={btn}>
-            Sign out
-          </button>
-        </div>
-      </header>
-      {account?.plan === "trial" && (
-        <p className="mt-3 rounded-md border border-line bg-panel px-3 py-2 text-sm">
-          Your trial includes {account.dailyLimit} AI cups a day{account.trialEnds ? ` until ${niceDate(account.trialEnds)}` : ""}; {account.rendersLeft} left today. Want {account.paidLimit} a day? It&apos;s {account.paidPrice}: text JM Media at 281-344-1772 or email purchasing@buyjmmedia.com.
-        </p>
-      )}
-
-      <div className="mt-5 grid gap-5 lg:grid-cols-[380px_1fr]">
-        {/* ------------------------------------------------ settings */}
-        <div className="order-2 space-y-4 lg:order-1">
-          {photo && (
-            <section className={card}>
-              <h2 className="text-lg font-bold">Cup photo</h2>
-              <label className={`${btn} mt-3 inline-block cursor-pointer`}>
-                Use a different photo
-                <input type="file" accept="image/*" className="sr-only" onChange={(e) => onPhoto(e.target.files?.[0])} />
-              </label>
-              {finding && <p className={`${hint} mt-2`}>Finding the cup…</p>}
-              <div className="mt-4 border-t border-line pt-4">
-                <p className="text-sm font-semibold">Photo not looking great?</p>
-                <p className={hint}>Redraw the cup as a clean graphic on a white background: same cup, same color, no clutter.</p>
-                <div className="mt-2 flex flex-wrap gap-2">
-                  <button onClick={redrawCup} disabled={!!busy || finding || rendersLeft === 0} className={btn}>
-                    {busy === "cup" ? "Redrawing, about a minute…" : clean ? "Redraw it again" : "Redraw as a clean graphic"}
-                  </button>
-                </div>
-                <p className={`${hint} mt-1`}>Uses 1 AI cup.</p>
-                {clean && mine && (
-                  <div className="mt-3">
-                    <span className={label}>Showing</span>
-                    <div className="mt-1 grid grid-cols-2 gap-2" role="group" aria-label="Which cup picture">
-                      <button className={seg(photo === mine)} aria-pressed={photo === mine} disabled={!!busy || finding} onClick={() => show(mine)}>
-                        My photo
-                      </button>
-                      <button className={seg(photo === clean)} aria-pressed={photo === clean} disabled={!!busy || finding} onClick={() => show(clean)}>
-                        Clean graphic
-                      </button>
-                    </div>
-                    <p className={`${hint} mt-1`}>Switching back and forth is free.</p>
-                  </div>
-                )}
-              </div>
-            </section>
-          )}
-
-          <section className={card}>
-            <h2 className="text-lg font-bold">What goes on it</h2>
-            <div className="mt-3 grid grid-cols-2 gap-2" role="group" aria-label="Design type">
-              <button className={seg(mode === "text")} aria-pressed={mode === "text"} onClick={() => { setMode("text"); setDir("up"); }}>
-                Text
-              </button>
-              <button className={seg(mode === "image")} aria-pressed={mode === "image"} onClick={() => { setMode("image"); setDir("flat"); }}>
-                Logo or picture
-              </button>
-            </div>
-
-            {mode === "text" ? (
-              <div className="mt-4 space-y-4">
-                <div>
-                  <label htmlFor="names" className={label}>
-                    Text
-                  </label>
-                  <textarea
-                    id="names"
-                    value={text}
-                    onChange={(e) => setText(e.target.value)}
-                    rows={3}
-                    spellCheck={false}
-                    autoCapitalize="off"
-                    autoCorrect="off"
-                    placeholder="Maria"
-                    className="mt-1 w-full rounded-md border border-line bg-white px-3 py-2 text-base"
-                  />
-                  <p className={hint}>Engraved exactly as typed, capitals and all. Put each name on its own line to make one cup per name.</p>
-                  {missing && (
-                    <p role="alert" className="mt-1 text-sm font-semibold text-red-700">
-                      This lettering style doesn&apos;t have: {missing.join(" ")}. Pick another style or remove it.
-                    </p>
-                  )}
-                </div>
-                <div>
-                  <span className={label}>Lettering style</span>
-                  <div className="mt-1 grid grid-cols-2 gap-2">
-                    {FONTS.map((f) => (
-                      <button key={f.id} onClick={() => setFontId(f.id)} aria-pressed={fontId === f.id} className={`rounded-md border bg-white px-2 pb-1.5 pt-2 text-left ${fontId === f.id ? "border-laser ring-2 ring-laser" : "border-line hover:border-ink"}`}>
-                        <span className="block truncate text-2xl leading-8 text-ink" style={{ fontFamily: `"ts-${f.id}"` }}>
-                          {current || "Maria"}
-                        </span>
-                        <span className="text-xs text-muted">{f.label}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <Slider id="spacing" label="Letter spacing" min={-0.02} max={0.3} step={0.01} value={spacing} onChange={setSpacing} />
-              </div>
-            ) : (
-              <div className="mt-4 space-y-4">
-                <div>
-                  <label className={`${btn} inline-block cursor-pointer`}>
-                    {source ? "Use a different file" : "Choose a logo or picture"}
-                    <input type="file" accept="image/png,image/jpeg,image/svg+xml,image/webp" className="sr-only" onChange={(e) => onArtFile(e.target.files?.[0])} />
-                  </label>
-                  <p className={`${hint} mt-2`}>Black and white art works best. Dark areas are what the laser engraves.</p>
-                </div>
-                {source && (
-                  <>
-                    <Slider id="threshold" label="How much gets engraved" min={0.1} max={0.95} step={0.01} value={threshold} onChange={setThreshold} />
-                    <label className="flex items-center gap-2 text-sm font-semibold">
-                      <input type="checkbox" checked={invert} onChange={(e) => setInvert(e.target.checked)} className="h-4 w-4 accent-[var(--color-laser)]" />
-                      Swap: engrave the light areas instead
-                    </label>
-                    <div>
-                      <button onClick={laserize} disabled={!!busy || rendersLeft === 0} className={btn}>
-                        {busy === "laser" ? "Redrawing, about a minute…" : "Redraw as clean laser art"}
-                      </button>
-                      <p className={`${hint} mt-1`}>For photos and busy pictures. Uses 1 AI cup.</p>
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
-          </section>
-
-          <section className={card}>
-            <h2 className="text-lg font-bold">Placement</h2>
-            <p className={hint}>Drag the design on the photo to move it.{safe ? " It stays inside the red outline, the area that can be engraved on this cup." : ""}</p>
-            <div className="mt-3 grid grid-cols-3 gap-2" role="group" aria-label="Direction">
-              {(
-                [
-                  ["up", "Up the cup"],
-                  ["down", "Down the cup"],
-                  ["flat", "Across"],
-                ] as [Direction, string][]
-              ).map(([d, l]) => (
-                <button key={d} className={seg(dir === d)} aria-pressed={dir === d} onClick={() => { setDir(d); setFine(0); }}>
-                  {l}
-                </button>
-              ))}
-            </div>
-            <div className="mt-4 space-y-4">
-              <Slider id="size" label="Size" min={0.04} max={0.95} step={0.005} value={place.size} onChange={(v) => setPlace((s) => ({ ...s, size: v }))} />
-              <Slider id="fine" label="Tilt" min={-20} max={20} step={0.5} value={fine} onChange={setFine} suffix="°" />
-              <Slider id="curve" label="Wrap around the cup" min={0} max={1.6} step={0.02} value={place.curve} onChange={(v) => setPlace((s) => ({ ...s, curve: v }))} />
-              <div className="flex items-start gap-4">
-                <div>
-                  <span className={label}>Snap to</span>
-                  <div className="mt-1 grid w-[132px] grid-cols-3 gap-1 rounded-md border border-line bg-white p-1" role="group" aria-label="Snap the design to a spot">
-                    {([-1, 0, 1] as const).flatMap((row) =>
-                      ([-1, 0, 1] as const).map((col) => {
-                        const name = row === 0 && col === 0 ? "Center" : `${row < 0 ? "Top" : row > 0 ? "Bottom" : "Middle"} ${col < 0 ? "left" : col > 0 ? "right" : "center"}`;
-                        return (
-                          <button key={name} title={name} aria-label={name} disabled={!photo || !art} onClick={() => snap(col, row)} className="grid h-10 place-items-center rounded hover:bg-steel disabled:opacity-40">
-                            <span aria-hidden className={`block rounded-full bg-ink ${row === 0 && col === 0 ? "h-3 w-3" : "h-2 w-2"}`} />
-                          </button>
-                        );
-                      }),
-                    )}
-                  </div>
-                </div>
-                <p className={`${hint} pt-6`}>The middle dot centers the design on the cup. The others put it at the top, bottom or a corner of the engravable area.</p>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-semibold">Nudge</span>
-                <button className={btn} aria-label="Move left" onClick={() => nudge(-0.004, 0)}>←</button>
-                <button className={btn} aria-label="Move right" onClick={() => nudge(0.004, 0)}>→</button>
-                <button className={btn} aria-label="Move up" onClick={() => nudge(0, -0.004)}>↑</button>
-                <button className={btn} aria-label="Move down" onClick={() => nudge(0, 0.004)}>↓</button>
-              </div>
-            </div>
-          </section>
-
-          <section className={card}>
-            <h2 className="text-lg font-bold">Engraving look</h2>
-            <div className="mt-3 space-y-2">
-              {LOOKS.map((l) => (
-                <label key={l.id} className={`flex cursor-pointer items-start gap-3 rounded-md border bg-white p-3 ${look === l.id ? "border-laser ring-2 ring-laser" : "border-line"}`}>
-                  <input type="radio" name="look" checked={look === l.id} onChange={() => setLook(l.id)} className="mt-1 accent-[var(--color-laser)]" />
-                  <span aria-hidden className="mt-0.5 h-5 w-5 shrink-0 rounded-full border border-line" style={{ background: l.color }} />
-                  <span>
-                    <span className="block text-sm font-semibold">{l.label}</span>
-                    <span className={hint}>{l.hint}</span>
-                  </span>
-                </label>
-              ))}
-            </div>
-            <div className="mt-4">
-              <Slider id="strength" label="Strength" min={0.3} max={1} step={0.01} value={strength} onChange={setStrength} />
-            </div>
-          </section>
-        </div>
-
-        {/* ------------------------------------------------ preview */}
-        <div className="order-1 lg:order-2">
-          <div className="lg:sticky lg:top-4">
-            <div className={`${card} p-3`}>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex gap-2" role="group" aria-label="View">
-                  <button className={seg(view === "preview")} aria-pressed={view === "preview"} onClick={() => setView("preview")}>
-                    Preview
-                  </button>
-                  <button className={seg(view === "ai")} aria-pressed={view === "ai"} disabled={!ai} onClick={() => setView("ai")} style={!ai ? { opacity: 0.5 } : undefined}>
-                    Realistic
-                  </button>
-                  <button className={seg(view === "original")} aria-pressed={view === "original"} disabled={!photo} onClick={() => setView("original")}>
-                    Original
-                  </button>
-                </div>
-                {mode === "text" && names.length > 1 && (
-                  <div className="flex max-w-full gap-1 overflow-x-auto" role="group" aria-label="Which name">
-                    {names.map((n, i) => (
-                      <button key={`${n}-${i}`} onClick={() => setActive(i)} aria-pressed={n === current && i === Math.min(active, names.length - 1)} className={`whitespace-nowrap rounded-full border px-3 py-1 text-sm ${i === Math.min(active, names.length - 1) ? "border-ink bg-ink text-white" : "border-line bg-white"}`}>
-                        {n}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="mt-3 grid min-h-[340px] place-items-center overflow-hidden rounded-md bg-steel">
-                {!photo ? (
-                  <label className="grid cursor-pointer place-items-center gap-3 p-10 text-center">
-                    <span className="text-lg font-bold">Start with a photo of the cup</span>
-                    <span className={hint}>A straight-on photo with the cup upright works best. Then add a name or a logo and see it engraved.</span>
-                    <span className={primary}>Choose a photo</span>
-                    <input type="file" accept="image/*" className="sr-only" onChange={(e) => onPhoto(e.target.files?.[0])} />
-                  </label>
-                ) : view === "ai" && ai ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={ai.url} alt="Realistic render of the engraved cup" className="max-h-[78dvh] w-auto max-w-full" />
-                ) : (
-                  <canvas
-                    ref={canvasRef}
-                    onPointerDown={onPointerDown}
-                    onPointerMove={onPointerMove}
-                    onPointerUp={() => (drag.current = null)}
-                    onPointerCancel={() => (drag.current = null)}
-                    aria-label="Cup preview. Drag to move the design."
-                    className={`max-h-[78dvh] w-auto max-w-full touch-none ${view === "preview" && art ? "cursor-move" : ""}`}
-                  />
-                )}
-              </div>
-
-              {view === "ai" && aiStale && <p className="mt-2 text-sm font-semibold text-amber-800">You changed the design after this render. Downloads use the instant preview until you render again.</p>}
-              {msg && (
-                <p role={msg.kind === "error" ? "alert" : "status"} className={`mt-2 text-sm ${msg.kind === "error" ? "font-semibold text-red-700" : "text-muted"}`}>
-                  {msg.text}
-                </p>
-              )}
-            </div>
-
-            <div className={`${card} mt-4`}>
+  const actions = (
+            <div className={card}>
               <div className="flex flex-wrap items-center gap-3">
                 <button onClick={render} disabled={!canRender} className={primary}>
                   {busy === "render" ? "Rendering, about a minute…" : "Make a realistic render"}
@@ -910,10 +648,9 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
               </div>
               {mode === "image" && <p className={`${hint} mt-2`}>SVG artwork is available for text. Logos save as PNG.</p>}
             </div>
-          </div>
-        </div>
-      </div>
-      <section className={`${card} mt-5`}>
+  );
+  const libraryBlock = (
+      <section className={card}>
         <div className="flex items-baseline justify-between gap-3">
           <h2 className="text-lg font-bold">Library</h2>
           {library && library.items.length > 0 && (
@@ -954,14 +691,317 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
           </ul>
         )}
       </section>
+  );
+
+  return (
+    <main className="mx-auto max-w-[1280px] px-4 pb-16 pt-5 max-lg:flex max-lg:h-dvh max-lg:flex-col max-lg:overflow-hidden max-lg:px-2 max-lg:pb-0 max-lg:pt-2">
+      <header className="flex shrink-0 items-center justify-between gap-4">
+        <div>
+          <h1 className="text-base font-bold leading-tight lg:text-2xl">Tumbler mockup studio</h1>
+          <p className={`${hint} max-lg:hidden`}>Laser engraving previews, one tone, no color.</p>
+        </div>
+        <div className="flex items-center gap-2 lg:gap-3">
+          {account && (
+            <div className="text-right">
+              <p className="text-sm font-bold leading-tight">{account.name}</p>
+              <p className="text-xs text-muted max-lg:hidden">{account.plan === "trial" ? (account.trialEnds ? `Free trial until ${niceDate(account.trialEnds)}` : "Free trial") : account.plan === "paid" ? `${account.dailyLimit} cups a day` : "Owner"}</p>
+            </div>
+          )}
+          <button onClick={onSignOut} className={`${btn} whitespace-nowrap max-lg:px-2 max-lg:py-1 max-lg:text-xs`}>
+            Sign out
+          </button>
+        </div>
+      </header>
+      {account?.plan === "trial" && (
+        <p className="mt-3 rounded-md border border-line bg-panel px-3 py-2 text-sm max-lg:hidden">
+          Your trial includes {account.dailyLimit} AI cups a day{account.trialEnds ? ` until ${niceDate(account.trialEnds)}` : ""}; {account.rendersLeft} left today. Want {account.paidLimit} a day? It&apos;s {account.paidPrice}: text JM Media at 281-344-1772 or email purchasing@buyjmmedia.com.
+        </p>
+      )}
+
+      <div className="mt-2 flex min-h-0 flex-1 flex-col gap-2 lg:mt-5 lg:grid lg:grid-cols-[380px_1fr] lg:gap-5">
+        {/* ------------------------------------------------ settings */}
+        <div className="order-2 min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain pb-3 lg:order-1 lg:overflow-visible lg:pb-0">
+          {photo && (
+            <section className={`${card} ${only(tab === "cup")}`}>
+              <h2 className="text-lg font-bold max-lg:sr-only">Cup photo</h2>
+              <label className={`${btn} inline-block cursor-pointer lg:mt-3`}>
+                Use a different photo
+                <input type="file" accept="image/*" className="sr-only" onChange={(e) => onPhoto(e.target.files?.[0])} />
+              </label>
+              {finding && <p className={`${hint} mt-2`}>Finding the cup…</p>}
+              <div className="mt-4 border-t border-line pt-4">
+                <p className="text-sm font-semibold">Photo not looking great?</p>
+                <p className={hint}>Redraw the cup as a clean graphic on a white background: same cup, same color, no clutter.</p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <button onClick={redrawCup} disabled={!!busy || finding || rendersLeft === 0} className={btn}>
+                    {busy === "cup" ? "Redrawing, about a minute…" : clean ? "Redraw it again" : "Redraw as a clean graphic"}
+                  </button>
+                </div>
+                <p className={`${hint} mt-1`}>Uses 1 AI cup.</p>
+                {clean && mine && (
+                  <div className="mt-3">
+                    <span className={label}>Showing</span>
+                    <div className="mt-1 grid grid-cols-2 gap-2" role="group" aria-label="Which cup picture">
+                      <button className={seg(photo === mine)} aria-pressed={photo === mine} disabled={!!busy || finding} onClick={() => show(mine)}>
+                        My photo
+                      </button>
+                      <button className={seg(photo === clean)} aria-pressed={photo === clean} disabled={!!busy || finding} onClick={() => show(clean)}>
+                        Clean graphic
+                      </button>
+                    </div>
+                    <p className={`${hint} mt-1`}>Switching back and forth is free.</p>
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
+
+          <section className={`${card} ${only(tab === "design")}`}>
+            <h2 className="text-lg font-bold max-lg:sr-only">What goes on it</h2>
+            <div className="grid grid-cols-2 gap-2 lg:mt-3" role="group" aria-label="Design type">
+              <button className={seg(mode === "text")} aria-pressed={mode === "text"} onClick={() => { setMode("text"); setDir("up"); }}>
+                Text
+              </button>
+              <button className={seg(mode === "image")} aria-pressed={mode === "image"} onClick={() => { setMode("image"); setDir("flat"); }}>
+                Logo or picture
+              </button>
+            </div>
+
+            {mode === "text" ? (
+              <div className="mt-2 space-y-2 lg:mt-4 lg:space-y-4">
+                <div>
+                  <label htmlFor="names" className={`${label} max-lg:sr-only`}>
+                    Text
+                  </label>
+                  <textarea
+                    id="names"
+                    value={text}
+                    onChange={(e) => setText(e.target.value)}
+                    rows={2}
+                    spellCheck={false}
+                    autoCapitalize="off"
+                    autoCorrect="off"
+                    placeholder="Maria"
+                    className="mt-1 w-full rounded-md border border-line bg-white px-3 py-2 text-base"
+                  />
+                  <p className={`${hint} max-lg:hidden`}>Engraved exactly as typed, capitals and all. Put each name on its own line to make one cup per name.</p>
+                  <p className="text-xs text-muted lg:hidden">Engraved exactly as typed. One name per line makes one cup per name.</p>
+                  {missing && (
+                    <p role="alert" className="mt-1 text-sm font-semibold text-red-700">
+                      This lettering style doesn&apos;t have: {missing.join(" ")}. Pick another style or remove it.
+                    </p>
+                  )}
+                </div>
+                <div>
+                  <span className={`${label} max-lg:sr-only`}>Lettering style</span>
+                  <div className="mt-1 grid grid-cols-2 gap-2 max-lg:-mx-1 max-lg:mt-0 max-lg:flex max-lg:overflow-x-auto max-lg:px-1 max-lg:py-1 max-lg:[&>button]:w-32 max-lg:[&>button]:shrink-0">
+                    {FONTS.map((f) => (
+                      <button key={f.id} onClick={() => setFontId(f.id)} aria-pressed={fontId === f.id} className={`rounded-md border bg-white px-2 pb-1.5 pt-2 text-left ${fontId === f.id ? "border-laser ring-2 ring-laser" : "border-line hover:border-ink"}`}>
+                        <span className="block truncate text-2xl leading-8 text-ink" style={{ fontFamily: `"ts-${f.id}"` }}>
+                          {current || "Maria"}
+                        </span>
+                        <span className="text-xs text-muted">{f.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <Slider id="spacing" label="Letter spacing" min={-0.02} max={0.3} step={0.01} value={spacing} onChange={setSpacing} />
+              </div>
+            ) : (
+              <div className="mt-3 space-y-3 lg:mt-4 lg:space-y-4">
+                <div>
+                  <label className={`${btn} inline-block cursor-pointer`}>
+                    {source ? "Use a different file" : "Choose a logo or picture"}
+                    <input type="file" accept="image/png,image/jpeg,image/svg+xml,image/webp" className="sr-only" onChange={(e) => onArtFile(e.target.files?.[0])} />
+                  </label>
+                  <p className={`${hint} mt-2`}>Black and white art works best. Dark areas are what the laser engraves.</p>
+                </div>
+                {source && (
+                  <>
+                    <Slider id="threshold" label="How much gets engraved" min={0.1} max={0.95} step={0.01} value={threshold} onChange={setThreshold} />
+                    <label className="flex items-center gap-2 text-sm font-semibold">
+                      <input type="checkbox" checked={invert} onChange={(e) => setInvert(e.target.checked)} className="h-4 w-4 accent-[var(--color-laser)]" />
+                      Swap: engrave the light areas instead
+                    </label>
+                    <div>
+                      <button onClick={laserize} disabled={!!busy || rendersLeft === 0} className={btn}>
+                        {busy === "laser" ? "Redrawing, about a minute…" : "Redraw as clean laser art"}
+                      </button>
+                      <p className={`${hint} mt-1`}>For photos and busy pictures. Uses 1 AI cup.</p>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+          </section>
+
+          <section className={`${card} ${only(tab === "place")}`}>
+            <h2 className="text-lg font-bold max-lg:sr-only">Placement</h2>
+            <p className={`${hint} max-lg:hidden`}>Drag the design on the photo to move it.{safe ? " It stays inside the red outline, the area that can be engraved on this cup." : ""}</p>
+            <div className="grid grid-cols-3 gap-2 max-lg:[&>button]:px-1 max-lg:[&>button]:py-1.5 max-lg:[&>button]:text-xs lg:mt-3" role="group" aria-label="Direction">
+              {(
+                [
+                  ["up", "Up the cup"],
+                  ["down", "Down the cup"],
+                  ["flat", "Across"],
+                ] as [Direction, string][]
+              ).map(([d, l]) => (
+                <button key={d} className={seg(dir === d)} aria-pressed={dir === d} onClick={() => { setDir(d); setFine(0); }}>
+                  {l}
+                </button>
+              ))}
+            </div>
+            <div className="mt-2 space-y-2 lg:mt-4 lg:space-y-4">
+              <Slider id="size" label="Size" min={0.04} max={0.95} step={0.005} value={place.size} onChange={(v) => setPlace((s) => ({ ...s, size: v }))} />
+              <Slider id="fine" label="Tilt" min={-20} max={20} step={0.5} value={fine} onChange={setFine} suffix="°" />
+              <Slider id="curve" label="Wrap around the cup" min={0} max={1.6} step={0.02} value={place.curve} onChange={(v) => setPlace((s) => ({ ...s, curve: v }))} />
+              <div className="flex items-start gap-4 max-lg:justify-around">
+                <div className="max-lg:flex max-lg:items-center max-lg:gap-2 max-lg:[&_button]:h-8">
+                  <span className={`${label} max-lg:text-xs`}>Snap to</span>
+                  <div className="mt-1 grid w-[132px] grid-cols-3 gap-1 rounded-md border border-line bg-white p-1 max-lg:mt-0 max-lg:w-[112px]" role="group" aria-label="Snap the design to a spot">
+                    {([-1, 0, 1] as const).flatMap((row) =>
+                      ([-1, 0, 1] as const).map((col) => {
+                        const name = row === 0 && col === 0 ? "Center" : `${row < 0 ? "Top" : row > 0 ? "Bottom" : "Middle"} ${col < 0 ? "left" : col > 0 ? "right" : "center"}`;
+                        return (
+                          <button key={name} title={name} aria-label={name} disabled={!photo || !art} onClick={() => snap(col, row)} className="grid h-10 place-items-center rounded hover:bg-steel disabled:opacity-40">
+                            <span aria-hidden className={`block rounded-full bg-ink ${row === 0 && col === 0 ? "h-3 w-3" : "h-2 w-2"}`} />
+                          </button>
+                        );
+                      }),
+                    )}
+                  </div>
+                </div>
+                <p className={`${hint} pt-6 max-lg:hidden`}>The middle dot centers the design on the cup. The others put it at the top, bottom or a corner of the engravable area.</p>
+                <div className="flex items-center gap-2 lg:hidden">
+                  <span className={`${label} text-xs`}>Nudge</span>
+                  <div className="grid w-[112px] grid-cols-3 gap-1 p-1">
+                    <span />
+                    <button className={`${btn} h-8 px-0 py-0`} aria-label="Move up" onClick={() => nudge(0, -0.004)}>↑</button>
+                    <span />
+                    <button className={`${btn} h-8 px-0 py-0`} aria-label="Move left" onClick={() => nudge(-0.004, 0)}>←</button>
+                    <span />
+                    <button className={`${btn} h-8 px-0 py-0`} aria-label="Move right" onClick={() => nudge(0.004, 0)}>→</button>
+                    <span />
+                    <button className={`${btn} h-8 px-0 py-0`} aria-label="Move down" onClick={() => nudge(0, 0.004)}>↓</button>
+                    <span />
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 max-lg:hidden">
+                <span className="text-sm font-semibold">Nudge</span>
+                <button className={btn} aria-label="Move left" onClick={() => nudge(-0.004, 0)}>←</button>
+                <button className={btn} aria-label="Move right" onClick={() => nudge(0.004, 0)}>→</button>
+                <button className={btn} aria-label="Move up" onClick={() => nudge(0, -0.004)}>↑</button>
+                <button className={btn} aria-label="Move down" onClick={() => nudge(0, 0.004)}>↓</button>
+              </div>
+            </div>
+          </section>
+
+          <section className={`${card} ${only(tab === "look")}`}>
+            <h2 className="text-lg font-bold max-lg:sr-only">Engraving look</h2>
+            <div className="space-y-2 max-lg:grid max-lg:grid-cols-3 max-lg:gap-2 max-lg:space-y-0 lg:mt-3">
+              {LOOKS.map((l) => (
+                <label key={l.id} className={`flex cursor-pointer items-start gap-3 rounded-md border bg-white p-2 max-lg:items-center max-lg:gap-1.5 lg:p-3 ${look === l.id ? "border-laser ring-2 ring-laser" : "border-line"}`}>
+                  <input type="radio" name="look" checked={look === l.id} onChange={() => setLook(l.id)} className="mt-1 accent-[var(--color-laser)] max-lg:sr-only" />
+                  <span aria-hidden className="mt-0.5 h-5 w-5 shrink-0 rounded-full border border-line max-lg:mt-0" style={{ background: l.color }} />
+                  <span>
+                    <span className="block text-sm font-semibold max-lg:text-xs">{l.label}</span>
+                    <span className={`${hint} max-lg:hidden`}>{l.hint}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+            <p className="mt-2 text-xs text-muted lg:hidden">{LOOKS.find((l) => l.id === look)?.hint}</p>
+            <div className="mt-2 lg:mt-4">
+              <Slider id="strength" label="Strength" min={0.3} max={1} step={0.01} value={strength} onChange={setStrength} />
+            </div>
+          </section>
+
+          <div className={`space-y-4 lg:hidden ${only(tab === "save")}`}>
+            {actions}
+            {libraryBlock}
+          </div>
+        </div>
+
+        {/* ------------------------------------------------ preview */}
+        <div className="order-1 shrink-0 lg:order-2">
+          <div className="lg:sticky lg:top-4">
+            <div className={`${card} relative p-2 lg:p-3`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex gap-2 max-lg:gap-1 max-lg:[&>button]:px-2 max-lg:[&>button]:py-1 max-lg:[&>button]:text-xs" role="group" aria-label="View">
+                  <button className={seg(view === "preview")} aria-pressed={view === "preview"} onClick={() => setView("preview")}>
+                    Preview
+                  </button>
+                  <button className={seg(view === "ai")} aria-pressed={view === "ai"} disabled={!ai} onClick={() => setView("ai")} style={!ai ? { opacity: 0.5 } : undefined}>
+                    Realistic
+                  </button>
+                  <button className={seg(view === "original")} aria-pressed={view === "original"} disabled={!photo} onClick={() => setView("original")}>
+                    Original
+                  </button>
+                </div>
+                {mode === "text" && names.length > 1 && (
+                  <div className="flex max-w-full gap-1 overflow-x-auto" role="group" aria-label="Which name">
+                    {names.map((n, i) => (
+                      <button key={`${n}-${i}`} onClick={() => setActive(i)} aria-pressed={n === current && i === Math.min(active, names.length - 1)} className={`whitespace-nowrap rounded-full border px-3 py-1 text-sm ${i === Math.min(active, names.length - 1) ? "border-ink bg-ink text-white" : "border-line bg-white"}`}>
+                        {n}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-1.5 grid min-h-[30dvh] place-items-center overflow-hidden rounded-md bg-steel lg:mt-3 lg:min-h-[340px]">
+                {!photo ? (
+                  <label className="grid cursor-pointer place-items-center gap-3 p-4 text-center lg:p-10">
+                    <span className="text-lg font-bold">Start with a photo of the cup</span>
+                    <span className={hint}>A straight-on photo with the cup upright works best. Then add a name or a logo and see it engraved.</span>
+                    <span className={primary}>Choose a photo</span>
+                    <input type="file" accept="image/*" className="sr-only" onChange={(e) => onPhoto(e.target.files?.[0])} />
+                  </label>
+                ) : view === "ai" && ai ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={ai.url} alt="Realistic render of the engraved cup" className="max-h-[30dvh] w-auto max-w-full lg:max-h-[78dvh]" />
+                ) : (
+                  <canvas
+                    ref={canvasRef}
+                    onPointerDown={onPointerDown}
+                    onPointerMove={onPointerMove}
+                    onPointerUp={() => (drag.current = null)}
+                    onPointerCancel={() => (drag.current = null)}
+                    aria-label="Cup preview. Drag to move the design."
+                    className={`max-h-[30dvh] w-auto max-w-full touch-none lg:max-h-[78dvh] ${view === "preview" && art ? "cursor-move" : ""}`}
+                  />
+                )}
+              </div>
+
+              {view === "ai" && aiStale && <p className="mt-2 text-sm font-semibold text-amber-800">You changed the design after this render. Downloads use the instant preview until you render again.</p>}
+              {msg && (
+                <p role={msg.kind === "error" ? "alert" : "status"} onClick={() => setMsg(null)} className={`mt-2 text-sm max-lg:absolute max-lg:inset-x-3 max-lg:bottom-3 max-lg:line-clamp-2 max-lg:rounded max-lg:bg-white/90 max-lg:px-2 max-lg:py-1 max-lg:text-xs ${msg.kind === "error" ? "font-semibold text-red-700" : "text-muted"}`}>
+                  {msg.text}
+                </p>
+              )}
+            </div>
+
+            <div className="mt-2 grid grid-cols-5 gap-1 lg:hidden" role="group" aria-label="Settings">
+              {TABS.map(([t, l]) => (
+                <button key={t} className={`${seg(tab === t)} px-1 py-1.5 max-[360px]:text-xs`} aria-pressed={tab === t} disabled={t === "cup" && !photo} style={t === "cup" && !photo ? { opacity: 0.5 } : undefined} onClick={() => setTab(t)}>
+                  {l}
+                </button>
+              ))}
+            </div>
+            <div className="mt-4 max-lg:hidden">{actions}</div>
+          </div>
+        </div>
+      </div>
+      <div className="mt-5 max-lg:hidden">{libraryBlock}</div>
     </main>
   );
 }
 
 function Slider({ id, label: l, min, max, step, value, onChange, suffix }: { id: string; label: string; min: number; max: number; step: number; value: number; onChange: (v: number) => void; suffix?: string }) {
   return (
-    <div>
-      <div className="flex items-baseline justify-between">
+    <div className="max-lg:flex max-lg:items-center max-lg:gap-3">
+      <div className="flex items-baseline justify-between max-lg:w-24 max-lg:shrink-0 max-lg:flex-col max-lg:[&>label]:text-xs">
         <label htmlFor={id} className={label}>
           {l}
         </label>
