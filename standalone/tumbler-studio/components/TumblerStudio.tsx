@@ -62,7 +62,7 @@ async function preparePhoto(file: File): Promise<Photo> {
   return { img: await loadImage(url), w: c.width, h: c.height, url };
 }
 
-function save(blob: Blob, name: string) {
+function saveAsFile(blob: Blob, name: string) {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
   a.download = name;
@@ -70,6 +70,22 @@ function save(blob: Blob, name: string) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+/** Computers download the file. Phones and tablets open the share sheet for pictures, which has "Save Image" (camera roll). */
+async function save(blob: Blob, name: string) {
+  const touch = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+  if (touch && /^image\/(png|jpeg)$/.test(blob.type) && typeof navigator.share === "function") {
+    const file = new File([blob], name, { type: blob.type });
+    if (navigator.canShare?.({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file] });
+        return;
+      } catch (e) {
+        if ((e as Error).name === "AbortError") return; // they closed the sheet
+      }
+    }
+  }
+  saveAsFile(blob, name);
 }
 const niceDate = (iso: string) => new Date(`${iso}T12:00:00`).toLocaleDateString(undefined, { month: "long", day: "numeric" });
 const slug = (s: string) => s.trim().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "").slice(0, 40) || "design";
@@ -292,7 +308,7 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
     try {
       const r = await lib("GET", item.id);
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "That mockup couldn't be downloaded.");
-      save(await r.blob(), `${slug(item.name)}-${item.kind === "realistic" ? "realistic" : "mockup"}.jpg`);
+      await save(await r.blob(), `${slug(item.name)}-${item.kind === "realistic" ? "realistic" : "mockup"}.jpg`);
     } catch (e) {
       setMsg({ kind: "error", text: e instanceof TypeError ? "Can't reach the studio right now. Check your connection and try again." : (e as Error).message });
     } finally {
@@ -569,6 +585,15 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
     return out;
   }
 
+  /** Save an AI redraw (the clean cup graphic or the laser art) as its own picture. */
+  async function saveRedraw(url: string, name: string) {
+    try {
+      const blob = await (await fetch(url)).blob();
+      await save(blob, `${name}.${blob.type === "image/jpeg" ? "jpg" : "png"}`);
+    } catch {
+      setMsg({ kind: "error", text: "That picture couldn't be saved. Try again." });
+    }
+  }
   async function download(kind: "mockup" | "proof" | "artwork" | "svg" | "zip") {
     setMsg(null);
     try {
@@ -577,12 +602,12 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
         const list = mode === "text" ? names : [current];
         const files: { name: string; blob: Blob }[] = [];
         for (const n of list) files.push(...(await filesFor(n, view === "ai" && !aiStale && n === current)));
-        if (files.length) save(await makeZip(files), `tumbler-mockups-${new Date().toISOString().slice(0, 10)}.zip`);
+        if (files.length) await save(await makeZip(files), `tumbler-mockups-${new Date().toISOString().slice(0, 10)}.zip`);
         return;
       }
       const files = await filesFor(current, view === "ai" && !aiStale);
       const f = files.find((x) => x.name.endsWith(kind === "svg" ? ".svg" : `-${kind}.png`));
-      if (f) save(f.blob, f.name);
+      if (f) await save(f.blob, f.name);
     } catch (e) {
       setMsg({ kind: "error", text: (e as Error).message });
     } finally {
@@ -736,6 +761,11 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
                   <button onClick={redrawCup} disabled={!!busy || finding || rendersLeft === 0} className={btn}>
                     {busy === "cup" ? "Redrawing, about a minute…" : clean ? "Redraw it again" : "Redraw as a clean graphic"}
                   </button>
+                  {clean && (
+                    <button onClick={() => saveRedraw(clean.url, "cup-clean-graphic")} className={btn}>
+                      Save clean graphic
+                    </button>
+                  )}
                 </div>
                 <p className={`${hint} mt-1`}>Uses 1 AI cup.</p>
                 {clean && mine && (
@@ -827,6 +857,11 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
                       <button onClick={laserize} disabled={!!busy || rendersLeft === 0} className={btn}>
                         {busy === "laser" ? "Redrawing, about a minute…" : "Redraw as clean laser art"}
                       </button>
+                      {source.name.endsWith("-laser.png") && (
+                        <button onClick={() => saveRedraw(source.url, slug(source.name.replace(/\.png$/, "")))} className={`${btn} ml-2`}>
+                          Save laser art
+                        </button>
+                      )}
                       <p className={`${hint} mt-1`}>For photos and busy pictures. Uses 1 AI cup.</p>
                     </div>
                   </>
