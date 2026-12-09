@@ -12,8 +12,8 @@ type Analysis = { found: boolean; body: Body; safe?: Body; tiltDeg: number; fini
 type Account = { name: string; plan: "trial" | "paid" | "owner"; trialEnds: string | null; dailyLimit: number; rendersLeft: number; paidLimit: number; paidPrice: string };
 type LibraryItem = { id: string; name: string; kind: "preview" | "realistic"; createdAt: string; thumb: string };
 type Direction = "up" | "down" | "flat";
-type Tab = "cup" | "design" | "place" | "look" | "save";
-const TABS: [Tab, string][] = [["cup", "Cup"], ["design", "Design"], ["place", "Place"], ["look", "Look"], ["save", "Save"]];
+type Tab = "cup" | "design" | "place" | "save";
+const TABS: [Tab, string][] = [["cup", "Cup"], ["design", "Design"], ["place", "Place"], ["save", "Save"]];
 /** On phones only the chosen tab's settings show; on wide screens everything shows. */
 const only = (on: boolean) => (on ? "" : "max-lg:hidden");
 const ANGLE: Record<Direction, number> = { up: -90, down: 90, flat: 0 };
@@ -205,8 +205,10 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
   const [dir, setDir] = useState<Direction>("up");
   const [fine, setFine] = useState(0);
   const [place, setPlace] = useState({ cx: 0.5, cy: 0.5, size: 0.36, curve: 1 });
-  const [look, setLook] = useState<LookId>("steel");
-  const [strength, setStrength] = useState(0.9);
+  // Every engraving shows as bare steel: the coating burned away to silver.
+  const look: LookId = "steel";
+  const strength = 0.9;
+  const [full, setFull] = useState(false); // mockup fills the screen, still draggable
 
   const [view, setView] = useState<"preview" | "ai" | "original">("preview");
   const [tab, setTab] = useState<Tab>("design"); // phones show one group of settings at a time, under the mockup
@@ -439,7 +441,6 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
           setAnalysis(a);
           const z = a.safe ?? a.body;
           setPlace((s) => ({ ...s, cx: z.x + z.w / 2, cy: z.y + z.h / 2, size: Math.min(0.8, z.h * 0.7) }));
-          setLook(a.finish === "frosted-glass" ? "frost" : a.finish.includes("stainless") ? "dark" : "steel");
           if (a.note) setMsg({ kind: "info", text: a.note });
         } else {
           setMsg({ kind: "info", text: "Couldn't find the cup on its own. Drag the design into place and set the curve by hand." });
@@ -932,26 +933,6 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
             </div>
           </section>
 
-          <section className={`${card} ${only(tab === "look")}`}>
-            <h2 className="text-lg font-bold max-lg:sr-only">Engraving look</h2>
-            <div className="space-y-2 max-lg:grid max-lg:grid-cols-3 max-lg:gap-2 max-lg:space-y-0 lg:mt-3">
-              {LOOKS.map((l) => (
-                <label key={l.id} className={`flex cursor-pointer items-start gap-3 rounded-md border bg-white p-2 max-lg:items-center max-lg:gap-1.5 lg:p-3 ${look === l.id ? "border-laser ring-2 ring-laser" : "border-line"}`}>
-                  <input type="radio" name="look" checked={look === l.id} onChange={() => setLook(l.id)} className="mt-1 accent-[var(--color-laser)] max-lg:sr-only" />
-                  <span aria-hidden className="mt-0.5 h-5 w-5 shrink-0 rounded-full border border-line max-lg:mt-0" style={{ background: l.color }} />
-                  <span>
-                    <span className="block text-sm font-semibold max-lg:text-xs">{l.label}</span>
-                    <span className={`${hint} max-lg:hidden`}>{l.hint}</span>
-                  </span>
-                </label>
-              ))}
-            </div>
-            <p className="mt-2 text-xs text-muted lg:hidden">{LOOKS.find((l) => l.id === look)?.hint}</p>
-            <div className="mt-2 lg:mt-4">
-              <Slider id="strength" label="Strength" min={0.3} max={1} step={0.01} value={strength} onChange={setStrength} />
-            </div>
-          </section>
-
           <div className={`space-y-4 lg:hidden ${only(tab === "save")}`}>
             {actions}
             {libraryBlock}
@@ -961,7 +942,7 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
         {/* ------------------------------------------------ preview */}
         <div className="order-1 shrink-0 lg:order-2">
           <div className="lg:sticky lg:top-4">
-            <div className={`${card} relative p-2 lg:p-3`}>
+            <div className={full ? "fixed inset-0 z-50 flex flex-col bg-panel p-2" : `${card} relative p-2 lg:p-3`}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex gap-2 max-lg:gap-1 max-lg:[&>button]:px-2 max-lg:[&>button]:py-1 max-lg:[&>button]:text-xs" role="group" aria-label="View">
                   <button className={seg(view === "preview")} aria-pressed={view === "preview"} onClick={() => setView("preview")}>
@@ -973,6 +954,11 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
                   <button className={seg(view === "original")} aria-pressed={view === "original"} disabled={!photo} onClick={() => setView("original")}>
                     Original
                   </button>
+                  {photo && (
+                    <button className={seg(full)} aria-pressed={full} onClick={() => setFull((f) => !f)}>
+                      {full ? "Exit full screen" : "Full screen"}
+                    </button>
+                  )}
                 </div>
                 {mode === "text" && names.length > 1 && (
                   <div className="flex max-w-full gap-1 overflow-x-auto" role="group" aria-label="Which name">
@@ -985,7 +971,7 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
                 )}
               </div>
 
-              <div className="mt-1.5 grid min-h-[30dvh] place-items-center overflow-hidden rounded-md bg-steel lg:mt-3 lg:min-h-[340px]">
+              <div className={`mt-1.5 grid place-items-center overflow-hidden rounded-md bg-steel ${full ? "min-h-0 flex-1" : "min-h-[30dvh] lg:mt-3 lg:min-h-[340px]"}`}>
                 {!photo ? (
                   <label className="grid cursor-pointer place-items-center gap-3 p-4 text-center lg:p-10">
                     <span className="text-lg font-bold">Start with a photo of the cup</span>
@@ -995,7 +981,7 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
                   </label>
                 ) : view === "ai" && ai ? (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img src={ai.url} alt="Realistic render of the engraved cup" className="max-h-[30dvh] w-auto max-w-full lg:max-h-[78dvh]" />
+                  <img src={ai.url} alt="Realistic render of the engraved cup" className={`w-auto max-w-full ${full ? "max-h-[calc(100dvh-7.5rem)]" : "max-h-[30dvh] lg:max-h-[78dvh]"}`} />
                 ) : (
                   <canvas
                     ref={canvasRef}
@@ -1004,20 +990,30 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
                     onPointerUp={() => (drag.current = null)}
                     onPointerCancel={() => (drag.current = null)}
                     aria-label="Cup preview. Drag to move the design."
-                    className={`max-h-[30dvh] w-auto max-w-full touch-none lg:max-h-[78dvh] ${view === "preview" && art ? "cursor-move" : ""}`}
+                    className={`w-auto max-w-full touch-none ${full ? "max-h-[calc(100dvh-7.5rem)]" : "max-h-[30dvh] lg:max-h-[78dvh]"} ${view === "preview" && art ? "cursor-move" : ""}`}
                   />
                 )}
               </div>
 
-              {view === "ai" && aiStale && <p className="mt-2 text-sm font-semibold text-amber-800">You changed the design after this render. Downloads use the instant preview until you render again.</p>}
+              {full && (
+                <div className="mt-2 flex shrink-0 items-center gap-3">
+                  <div className="min-w-0 flex-1">
+                    <Slider id="size-full" label="Size" min={0.04} max={0.95} step={0.005} value={place.size} onChange={(v) => setPlace((s) => ({ ...s, size: v }))} />
+                  </div>
+                  <button className={primary} onClick={() => setFull(false)}>
+                    Done
+                  </button>
+                </div>
+              )}
+              {view === "ai" && aiStale && !full && <p className="mt-2 text-sm font-semibold text-amber-800">You changed the design after this render. Downloads use the instant preview until you render again.</p>}
               {msg && (
-                <p role={msg.kind === "error" ? "alert" : "status"} onClick={() => setMsg(null)} className={`mt-2 text-sm max-lg:absolute max-lg:inset-x-3 max-lg:bottom-3 max-lg:line-clamp-2 max-lg:rounded max-lg:bg-white/90 max-lg:px-2 max-lg:py-1 max-lg:text-xs ${msg.kind === "error" ? "font-semibold text-red-700" : "text-muted"}`}>
+                <p role={msg.kind === "error" ? "alert" : "status"} onClick={() => setMsg(null)} className={`mt-2 text-sm max-lg:absolute max-lg:inset-x-3 max-lg:bottom-3 ${full ? "max-lg:bottom-16" : ""} max-lg:line-clamp-2 max-lg:rounded max-lg:bg-white/90 max-lg:px-2 max-lg:py-1 max-lg:text-xs ${msg.kind === "error" ? "font-semibold text-red-700" : "text-muted"}`}>
                   {msg.text}
                 </p>
               )}
             </div>
 
-            <div className="mt-2 grid grid-cols-5 gap-1 lg:hidden" role="group" aria-label="Settings">
+            <div className="mt-2 grid grid-cols-4 gap-1 lg:hidden" role="group" aria-label="Settings">
               {TABS.map(([t, l]) => (
                 <button key={t} className={`${seg(tab === t)} px-1 py-1.5 max-[360px]:text-xs`} aria-pressed={tab === t} disabled={t === "cup" && !photo} style={t === "cup" && !photo ? { opacity: 0.5 } : undefined} onClick={() => setTab(t)}>
                   {l}
