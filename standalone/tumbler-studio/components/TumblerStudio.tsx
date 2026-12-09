@@ -8,12 +8,13 @@ const API = (process.env.NEXT_PUBLIC_TUMBLER_API ?? "https://hat-order-site.verc
 const TOKEN_KEY = "jm-tumbler-token";
 
 type Photo = { img: HTMLImageElement; w: number; h: number; url: string };
-type Analysis = { found: boolean; body: Body; safe?: Body; tiltDeg: number; finish: string; tone: "dark" | "light"; colorName: string; note: string };
+type Pt = { x: number; y: number };
+type Analysis = { found: boolean; body: Body; safe?: Body; outline?: { tl: Pt; tr: Pt; br: Pt; bl: Pt }; tiltDeg: number; finish: string; tone: "dark" | "light"; colorName: string; note: string };
 type Account = { name: string; plan: "trial" | "paid" | "owner"; trialEnds: string | null; dailyLimit: number; rendersLeft: number; paidLimit: number; paidPrice: string };
 type LibraryItem = { id: string; name: string; kind: "preview" | "realistic"; createdAt: string; thumb: string };
 type Direction = "up" | "down" | "flat";
-type Tab = "cup" | "design" | "place" | "look" | "save";
-const TABS: [Tab, string][] = [["cup", "Cup"], ["design", "Design"], ["place", "Place"], ["look", "Look"], ["save", "Save"]];
+type Tab = "cup" | "design" | "place" | "save";
+const TABS: [Tab, string][] = [["cup", "Cup"], ["design", "Design"], ["place", "Place"], ["save", "Save"]];
 /** On phones only the chosen tab's settings show; on wide screens everything shows. */
 const only = (on: boolean) => (on ? "" : "max-lg:hidden");
 const ANGLE: Record<Direction, number> = { up: -90, down: 90, flat: 0 };
@@ -205,8 +206,10 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
   const [dir, setDir] = useState<Direction>("up");
   const [fine, setFine] = useState(0);
   const [place, setPlace] = useState({ cx: 0.5, cy: 0.5, size: 0.36, curve: 1 });
-  const [look, setLook] = useState<LookId>("steel");
-  const [strength, setStrength] = useState(0.9);
+  // Every engraving shows as bare steel: the coating burned away to silver.
+  const look: LookId = "steel";
+  const strength = 0.9;
+  const [full, setFull] = useState(false); // mockup fills the screen, still draggable
 
   const [view, setView] = useState<"preview" | "ai" | "original">("preview");
   const [tab, setTab] = useState<Tab>("design"); // phones show one group of settings at a time, under the mockup
@@ -348,22 +351,58 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
 
   // The engravable area for this cup. The design is always kept inside it: too big shrinks to fit, too far slides back.
   const safe = analysis?.found && analysis.safe && photo ? analysis.safe : null;
+  // When the cup's own shape is known the area is four corners that lean and taper with the cup; otherwise a plain rectangle.
+  const quad = useMemo<Pt[] | null>(() => {
+    const o = analysis?.found && photo ? analysis.outline : null;
+    if (o) return [o.tl, o.tr, o.br, o.bl];
+    return safe ? [{ x: safe.x, y: safe.y }, { x: safe.x + safe.w, y: safe.y }, { x: safe.x + safe.w, y: safe.y + safe.h }, { x: safe.x, y: safe.y + safe.h }] : null;
+  }, [analysis, photo, safe]);
   const { fullPlace, limited } = useMemo(() => {
     const angle = ANGLE[dir] + fine;
     const p: Place = { ...place, angle };
-    if (!safe || !photo || !art) return { fullPlace: p, limited: false };
+    if (!quad || !photo || !art) return { fullPlace: p, limited: false };
     const rad = (angle * Math.PI) / 180;
     const ratio = art.canvas.height / art.canvas.width;
     // Footprint of the turned design, as fractions of the photo, per unit of size.
     const fw = ((Math.abs(Math.cos(rad)) + ratio * Math.abs(Math.sin(rad))) * photo.h) / photo.w;
     const fh = Math.abs(Math.sin(rad)) + ratio * Math.abs(Math.cos(rad));
-    const size = Math.min(p.size, safe.w / fw, safe.h / fh);
-    const hw = (size * fw) / 2, hh = (size * fh) / 2;
-    const cx = Math.min(safe.x + safe.w - hw, Math.max(safe.x + hw, p.cx));
-    const cy = Math.min(safe.y + safe.h - hh, Math.max(safe.y + hh, p.cy));
+    const inside = (x: number, y: number) => {
+      for (let i = 0; i < 4; i++) {
+        const a = quad[i], b = quad[(i + 1) % 4];
+        if ((b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x) < -1e-9) return false;
+      }
+      return true;
+    };
+    const fits = (cx: number, cy: number, size: number) => {
+      const hw = (size * fw) / 2, hh = (size * fh) / 2;
+      return inside(cx - hw, cy - hh) && inside(cx + hw, cy - hh) && inside(cx + hw, cy + hh) && inside(cx - hw, cy + hh);
+    };
+    const mid = { x: (quad[0].x + quad[1].x + quad[2].x + quad[3].x) / 4, y: (quad[0].y + quad[1].y + quad[2].y + quad[3].y) / 4 };
+    let { size, cx, cy } = p;
+    if (!fits(cx, cy, size)) {
+      // Too big to fit anywhere: shrink it at the middle of the area.
+      if (!fits(mid.x, mid.y, size)) {
+        let lo = 0, hi = size;
+        for (let i = 0; i < 18; i++) {
+          const m = (lo + hi) / 2;
+          if (fits(mid.x, mid.y, m)) lo = m;
+          else hi = m;
+        }
+        size = lo;
+      }
+      // Slide it back toward the middle only as far as needed.
+      let lo = 0, hi = 1;
+      for (let i = 0; i < 18; i++) {
+        const t = (lo + hi) / 2;
+        if (fits(p.cx + (mid.x - p.cx) * t, p.cy + (mid.y - p.cy) * t, size)) hi = t;
+        else lo = t;
+      }
+      cx = p.cx + (mid.x - p.cx) * hi;
+      cy = p.cy + (mid.y - p.cy) * hi;
+    }
     const limited = size < p.size - 1e-4 || Math.abs(cx - p.cx) > 1e-4 || Math.abs(cy - p.cy) > 1e-4;
     return { fullPlace: { ...p, size, cx, cy }, limited };
-  }, [place, dir, fine, safe, photo, art]);
+  }, [place, dir, fine, quad, photo, art]);
   const shown = useRef(fullPlace);
   shown.current = fullPlace;
 
@@ -397,19 +436,23 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
     const id = requestAnimationFrame(() => {
       draw(c, view === "original" ? null : (art?.canvas ?? null));
       // On-screen guide only: never part of a download or a render.
-      if (safe && view === "preview") {
+      if (quad && view === "preview") {
         const ctx = c.getContext("2d")!;
         const u = Math.max(1, photo.w / 520);
         const on = touching || limited;
         ctx.save();
         ctx.strokeStyle = on ? "rgba(235,52,40,0.95)" : "rgba(235,52,40,0.32)";
         ctx.lineWidth = on ? 2.4 * u : 1.2 * u;
-        ctx.strokeRect(safe.x * photo.w, safe.y * photo.h, safe.w * photo.w, safe.h * photo.h);
+        ctx.lineJoin = "round";
+        ctx.beginPath();
+        quad.forEach((q, i) => (i ? ctx.lineTo(q.x * photo.w, q.y * photo.h) : ctx.moveTo(q.x * photo.w, q.y * photo.h)));
+        ctx.closePath();
+        ctx.stroke();
         ctx.restore();
       }
     });
     return () => cancelAnimationFrame(id);
-  }, [draw, art, photo, view, safe, touching, limited]);
+  }, [draw, art, photo, view, quad, touching, limited]);
 
   async function onPhoto(file: File | undefined) {
     if (!file) return;
@@ -438,8 +481,8 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
         if (a.found && a.body.w > 0.05 && a.body.h > 0.05) {
           setAnalysis(a);
           const z = a.safe ?? a.body;
-          setPlace((s) => ({ ...s, cx: z.x + z.w / 2, cy: z.y + z.h / 2, size: Math.min(0.8, z.h * 0.7) }));
-          setLook(a.finish === "frosted-glass" ? "frost" : a.finish.includes("stainless") ? "dark" : "steel");
+          const o = a.outline;
+          setPlace((s) => ({ ...s, cx: o ? (o.tl.x + o.tr.x + o.br.x + o.bl.x) / 4 : z.x + z.w / 2, cy: o ? (o.tl.y + o.tr.y + o.br.y + o.bl.y) / 4 : z.y + z.h / 2, size: Math.min(0.8, z.h * 0.7) }));
           if (a.note) setMsg({ kind: "info", text: a.note });
         } else {
           setMsg({ kind: "info", text: "Couldn't find the cup on its own. Drag the design into place and set the curve by hand." });
@@ -635,7 +678,15 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
   // Snap the design to a spot in the engravable area (or the cup / photo when no area was found).
   function snap(col: -1 | 0 | 1, row: -1 | 0 | 1) {
     if (!photo) return;
-    const r = safe ?? (analysis?.found ? analysis.body : { x: 0.08, y: 0.08, w: 0.84, h: 0.84 });
+    if (quad) {
+      // Aim at that spot of the outline; the fit above pulls the design just far enough inside.
+      const u = (col + 1) / 2, v = (row + 1) / 2;
+      const top = { x: quad[0].x + (quad[1].x - quad[0].x) * u, y: quad[0].y + (quad[1].y - quad[0].y) * u };
+      const bottom = { x: quad[3].x + (quad[2].x - quad[3].x) * u, y: quad[3].y + (quad[2].y - quad[3].y) * u };
+      setPlace((s) => ({ ...s, cx: top.x + (bottom.x - top.x) * v, cy: top.y + (bottom.y - top.y) * v }));
+      return;
+    }
+    const r = analysis?.found ? analysis.body : { x: 0.08, y: 0.08, w: 0.84, h: 0.84 };
     const p = shown.current;
     const rad = (p.angle * Math.PI) / 180;
     const ratio = art ? art.canvas.height / art.canvas.width : 0.3;
@@ -932,26 +983,6 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
             </div>
           </section>
 
-          <section className={`${card} ${only(tab === "look")}`}>
-            <h2 className="text-lg font-bold max-lg:sr-only">Engraving look</h2>
-            <div className="space-y-2 max-lg:grid max-lg:grid-cols-3 max-lg:gap-2 max-lg:space-y-0 lg:mt-3">
-              {LOOKS.map((l) => (
-                <label key={l.id} className={`flex cursor-pointer items-start gap-3 rounded-md border bg-white p-2 max-lg:items-center max-lg:gap-1.5 lg:p-3 ${look === l.id ? "border-laser ring-2 ring-laser" : "border-line"}`}>
-                  <input type="radio" name="look" checked={look === l.id} onChange={() => setLook(l.id)} className="mt-1 accent-[var(--color-laser)] max-lg:sr-only" />
-                  <span aria-hidden className="mt-0.5 h-5 w-5 shrink-0 rounded-full border border-line max-lg:mt-0" style={{ background: l.color }} />
-                  <span>
-                    <span className="block text-sm font-semibold max-lg:text-xs">{l.label}</span>
-                    <span className={`${hint} max-lg:hidden`}>{l.hint}</span>
-                  </span>
-                </label>
-              ))}
-            </div>
-            <p className="mt-2 text-xs text-muted lg:hidden">{LOOKS.find((l) => l.id === look)?.hint}</p>
-            <div className="mt-2 lg:mt-4">
-              <Slider id="strength" label="Strength" min={0.3} max={1} step={0.01} value={strength} onChange={setStrength} />
-            </div>
-          </section>
-
           <div className={`space-y-4 lg:hidden ${only(tab === "save")}`}>
             {actions}
             {libraryBlock}
@@ -961,7 +992,7 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
         {/* ------------------------------------------------ preview */}
         <div className="order-1 shrink-0 lg:order-2">
           <div className="lg:sticky lg:top-4">
-            <div className={`${card} relative p-2 lg:p-3`}>
+            <div className={full ? "fixed inset-0 z-50 flex flex-col bg-panel p-2" : `${card} relative p-2 lg:p-3`}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex gap-2 max-lg:gap-1 max-lg:[&>button]:px-2 max-lg:[&>button]:py-1 max-lg:[&>button]:text-xs" role="group" aria-label="View">
                   <button className={seg(view === "preview")} aria-pressed={view === "preview"} onClick={() => setView("preview")}>
@@ -973,6 +1004,11 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
                   <button className={seg(view === "original")} aria-pressed={view === "original"} disabled={!photo} onClick={() => setView("original")}>
                     Original
                   </button>
+                  {photo && (
+                    <button className={seg(full)} aria-pressed={full} onClick={() => setFull((f) => !f)}>
+                      {full ? "Exit full screen" : "Full screen"}
+                    </button>
+                  )}
                 </div>
                 {mode === "text" && names.length > 1 && (
                   <div className="flex max-w-full gap-1 overflow-x-auto" role="group" aria-label="Which name">
@@ -985,7 +1021,7 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
                 )}
               </div>
 
-              <div className="mt-1.5 grid min-h-[30dvh] place-items-center overflow-hidden rounded-md bg-steel lg:mt-3 lg:min-h-[340px]">
+              <div className={`mt-1.5 grid place-items-center overflow-hidden rounded-md bg-steel ${full ? "min-h-0 flex-1" : "min-h-[30dvh] lg:mt-3 lg:min-h-[340px]"}`}>
                 {!photo ? (
                   <label className="grid cursor-pointer place-items-center gap-3 p-4 text-center lg:p-10">
                     <span className="text-lg font-bold">Start with a photo of the cup</span>
@@ -995,7 +1031,7 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
                   </label>
                 ) : view === "ai" && ai ? (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img src={ai.url} alt="Realistic render of the engraved cup" className="max-h-[30dvh] w-auto max-w-full lg:max-h-[78dvh]" />
+                  <img src={ai.url} alt="Realistic render of the engraved cup" className={`w-auto max-w-full ${full ? "max-h-[calc(100dvh-7.5rem)]" : "max-h-[30dvh] lg:max-h-[78dvh]"}`} />
                 ) : (
                   <canvas
                     ref={canvasRef}
@@ -1004,20 +1040,30 @@ function Studio({ token, account, setRendersLeft, onSignOut }: { token: string; 
                     onPointerUp={() => (drag.current = null)}
                     onPointerCancel={() => (drag.current = null)}
                     aria-label="Cup preview. Drag to move the design."
-                    className={`max-h-[30dvh] w-auto max-w-full touch-none lg:max-h-[78dvh] ${view === "preview" && art ? "cursor-move" : ""}`}
+                    className={`w-auto max-w-full touch-none ${full ? "max-h-[calc(100dvh-7.5rem)]" : "max-h-[30dvh] lg:max-h-[78dvh]"} ${view === "preview" && art ? "cursor-move" : ""}`}
                   />
                 )}
               </div>
 
-              {view === "ai" && aiStale && <p className="mt-2 text-sm font-semibold text-amber-800">You changed the design after this render. Downloads use the instant preview until you render again.</p>}
+              {full && (
+                <div className="mt-2 flex shrink-0 items-center gap-3">
+                  <div className="min-w-0 flex-1">
+                    <Slider id="size-full" label="Size" min={0.04} max={0.95} step={0.005} value={place.size} onChange={(v) => setPlace((s) => ({ ...s, size: v }))} />
+                  </div>
+                  <button className={primary} onClick={() => setFull(false)}>
+                    Done
+                  </button>
+                </div>
+              )}
+              {view === "ai" && aiStale && !full && <p className="mt-2 text-sm font-semibold text-amber-800">You changed the design after this render. Downloads use the instant preview until you render again.</p>}
               {msg && (
-                <p role={msg.kind === "error" ? "alert" : "status"} onClick={() => setMsg(null)} className={`mt-2 text-sm max-lg:absolute max-lg:inset-x-3 max-lg:bottom-3 max-lg:line-clamp-2 max-lg:rounded max-lg:bg-white/90 max-lg:px-2 max-lg:py-1 max-lg:text-xs ${msg.kind === "error" ? "font-semibold text-red-700" : "text-muted"}`}>
+                <p role={msg.kind === "error" ? "alert" : "status"} onClick={() => setMsg(null)} className={`mt-2 text-sm max-lg:absolute max-lg:inset-x-3 max-lg:bottom-3 ${full ? "max-lg:bottom-16" : ""} max-lg:line-clamp-2 max-lg:rounded max-lg:bg-white/90 max-lg:px-2 max-lg:py-1 max-lg:text-xs ${msg.kind === "error" ? "font-semibold text-red-700" : "text-muted"}`}>
                   {msg.text}
                 </p>
               )}
             </div>
 
-            <div className="mt-2 grid grid-cols-5 gap-1 lg:hidden" role="group" aria-label="Settings">
+            <div className="mt-2 grid grid-cols-4 gap-1 lg:hidden" role="group" aria-label="Settings">
               {TABS.map(([t, l]) => (
                 <button key={t} className={`${seg(tab === t)} px-1 py-1.5 max-[360px]:text-xs`} aria-pressed={tab === t} disabled={t === "cup" && !photo} style={t === "cup" && !photo ? { opacity: 0.5 } : undefined} onClick={() => setTab(t)}>
                   {l}
