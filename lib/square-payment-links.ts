@@ -71,8 +71,9 @@ function buildLineItems(record: QuoteRecord): OrderLineItem[] {
       ? line.itemDescription || "Customer-supplied item"
       : [line.brandName, line.productName].filter(Boolean).join(" ") +
         (line.colorName ? ` — ${line.colorName}` : "");
-    const decoLabel = line.decorationLabel
-      ? ` · ${line.decorationLabel}${line.priceColumnLabel ? ` (${line.priceColumnLabel})` : ""}`
+    const decoName = line.decorationDisplayName ?? line.decorationLabel;
+    const decoLabel = decoName
+      ? ` · ${decoName}${line.priceColumnLabel ? ` (${line.priceColumnLabel})` : ""}`
       : "";
     items.push({
       name: `${line.quantity} × ${garmentLabel}${decoLabel}`.slice(0, 500),
