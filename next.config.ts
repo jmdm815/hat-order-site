@@ -8,6 +8,9 @@ const nextConfig: NextConfig = {
     "/api/admin/sanmar-web/**": ["./node_modules/@sparticuz/chromium/bin/**/*"],
     "/api/admin/sanmar-order/send-to-box": ["./node_modules/@sparticuz/chromium/bin/**/*"],
     "/api/admin/sanmar-order/box": ["./node_modules/@sparticuz/chromium/bin/**/*"],
+    // The daily SanMar check signs the bot in to audit the shopping box.
+    "/api/cron/sanmar-health": ["./node_modules/@sparticuz/chromium/bin/**/*"],
+    "/api/admin/sanmar-health": ["./node_modules/@sparticuz/chromium/bin/**/*"],
     // PDF gang sheets / designs: pdf.js (worker, fonts, cmaps) + native canvas
     "/api/gang-sheet/**": [
       "./node_modules/pdfjs-dist/legacy/build/**/*",
