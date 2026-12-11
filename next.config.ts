@@ -11,6 +11,9 @@ const nextConfig: NextConfig = {
     // The daily SanMar check signs the bot in to audit the shopping box.
     "/api/cron/sanmar-health": ["./node_modules/@sparticuz/chromium/bin/**/*"],
     "/api/admin/sanmar-health": ["./node_modules/@sparticuz/chromium/bin/**/*"],
+    // Sydney sign-up: fonts + crewneck photos for the emailed mockup.
+    "/api/sydney/signup": ["./lib/sydney-fonts/**/*", "./public/sydney/**/*"],
+    "/api/sydney/mockup": ["./lib/sydney-fonts/**/*", "./public/sydney/**/*"],
     // PDF gang sheets / designs: pdf.js (worker, fonts, cmaps) + native canvas
     "/api/gang-sheet/**": [
       "./node_modules/pdfjs-dist/legacy/build/**/*",

@@ -23,19 +23,23 @@ export const ART_FONT_CSS = [
   "https://fonts.googleapis.com/css2?family=Big+Shoulders+Stencil+Display:wght@900&display=swap",
 ];
 
-type Item =
+export type Item =
   | { k: "t"; f: string; t: string; x: number; y: number; sz: number; fill: string; tr?: number; a?: "start" | "middle"; noOut?: boolean }
   | { k: "p"; d: string; fill: string; stroke?: string; sw?: number; noOut?: boolean }
   | { k: "arc"; f: string; t: string; cx: number; cy: number; r: number; sz: number; tr: number; fill: string };
 
+export type Measure = (f: string, t: string, sz: number, tr?: number) => number;
+
 let ctx: CanvasRenderingContext2D | null = null;
-function meas(f: string, t: string, sz: number, tr = 0): number {
+const canvasMeasure: Measure = (f, t, sz, tr = 0) => {
   ctx ??= document.createElement("canvas").getContext("2d");
   if (!ctx) return t.length * sz * 0.6;
   const [fam, wt] = ART_FONTS[f];
   ctx.font = `${wt} ${sz}px "${fam}"`;
   return ctx.measureText(t).width + tr * (t.length - 1);
-}
+};
+// The browser measures with canvas; the server (emailed mockups) passes its own.
+let meas: Measure = canvasMeasure;
 const fit = (f: string, t: string, maxw: number, sz: number, tr = 0) => {
   const w = meas(f, t, sz, tr);
   return w <= maxw ? sz : (sz * maxw) / w;
@@ -55,6 +59,17 @@ function spark(cx: number, cy: number, r: number): string {
 const T = (f: string, t: string, x: number, y: number, sz: number, fill: string, o: Partial<Extract<Item, { k: "t" }>> = {}): Item => ({ k: "t", f, t, x, y, sz, fill, ...o });
 const P = (d: string, fill: string, o: Partial<Extract<Item, { k: "p" }>> = {}): Item => ({ k: "p", d, fill, ...o });
 const possessive = (k: string) => (/s$/i.test(k) ? `${k}'` : `${k}'s`);
+
+/** The design's shapes and text, using the given text measurer (server side). */
+export function artLayout(key: DesignKey, kid: string, role: string, measure: Measure): { items: Item[]; vb: number[] } {
+  const prev = meas;
+  meas = measure;
+  try {
+    return layout(key, kid, role || "YOUR TEXT");
+  } finally {
+    meas = prev;
+  }
+}
 
 function layout(key: DesignKey, kid: string, role: string): { items: Item[]; vb: number[] } {
   const K = possessive(kid);
@@ -120,6 +135,9 @@ function render(it: Item, pass: 0 | 1, uid: string): string {
 }
 
 /** The design as SVG markup (inner content) plus its viewBox. */
+export const OUTLINE = OUT;
+export const WHITE = W;
+
 export function designSvg(key: DesignKey, kid: string, role: string, uid = "art"): { viewBox: string; inner: string } {
   const { items, vb } = layout(key, kid, role || "YOUR TEXT");
   return {
