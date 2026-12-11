@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { getSquareClient, getSquareLocationId, isSquareConfigured } from "@/lib/square-client";
-import { COLORS, DESIGNS, SIZES, cleanRole, isEmail, roleProblem, type DesignKey, type DonationMethod, type SydneySignup } from "@/lib/sydney";
+import { COLORS, DESIGNS, SIZES, SYDNEY, cleanRole, isEmail, roleProblem, type DesignKey, type DonationMethod, type SydneySignup } from "@/lib/sydney";
 import { claimEmail, releaseEmail, saveSignup } from "@/lib/sydney-store";
 import { sendSydneyEmails } from "@/lib/sydney-email";
 
@@ -28,6 +28,7 @@ export async function POST(request: Request) {
   const amount = Math.round(Number(b.donationAmount ?? 0) * 100) / 100;
   const sourceId = typeof b.sourceId === "string" ? b.sourceId : "";
 
+  if (Date.now() >= Date.parse(SYDNEY.deadline)) return bad("Sign-ups are closed.", 403);
   if (!name) return bad("Add your name.");
   if (!isEmail(email)) return bad("Add a valid email so we can send your confirmation.");
   if (!role) return bad("Add the text for your crewneck.");

@@ -6,6 +6,9 @@ export const SYDNEY = {
   family: "the Medina girls",
   garment: "Gildan 18000 Heavy Blend crewneck",
   zelle: { name: "Jennifer Medina", altName: "Jennifer Castro", phone: "832-716-0450" },
+  // Sign-ups close Friday, December 11, 2026 at 10:30 AM Central.
+  deadline: "2026-12-11T16:30:00Z",
+  deadlineLabel: "Friday, December 11, 2026 at 10:30 AM",
 };
 
 export const DESIGNS = {

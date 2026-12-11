@@ -96,7 +96,55 @@ function CardField({ cardRef, appleRef, amount, onApple }: {
   );
 }
 
+const DEADLINE = Date.parse(SYDNEY.deadline);
+
+function useNow(): number | null {
+  const [now, setNow] = useState<number | null>(null);
+  useEffect(() => {
+    const tick = () => setNow(Date.now());
+    const first = setTimeout(tick, 0);
+    const id = setInterval(tick, 1000);
+    return () => {
+      clearTimeout(first);
+      clearInterval(id);
+    };
+  }, []);
+  return now;
+}
+
+function Countdown({ now }: { now: number | null }) {
+  const left = now === null ? null : Math.max(0, DEADLINE - now);
+  const parts =
+    left === null
+      ? null
+      : [
+          [Math.floor(left / 86400000), "days"],
+          [Math.floor(left / 3600000) % 24, "hours"],
+          [Math.floor(left / 60000) % 60, "min"],
+          [Math.floor(left / 1000) % 60, "sec"],
+        ].filter(([n, u], i) => i > 0 || (n as number) > 0 || u !== "days");
+  return (
+    <div className={s.timer} role="timer" aria-live="off">
+      <p className={s.timerText}>
+        {left === 0 ? "Sign-ups are closed." : <>Place your orders before <b>{SYDNEY.deadlineLabel}</b></>}
+      </p>
+      {left !== 0 && (
+        <div className={s.clock}>
+          {(parts ?? [[0, "hours"], [0, "min"], [0, "sec"]]).map(([n, u]) => (
+            <span key={u as string}>
+              <b>{parts ? String(n).padStart(2, "0") : "--"}</b>
+              {u}
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function SydneyClient() {
+  const now = useNow();
+  const closed = now !== null && now >= DEADLINE;
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [role, setRole] = useState("");
@@ -221,8 +269,17 @@ export default function SydneyClient() {
           </div>
           <Sponsor />
         </header>
+        <Countdown now={now} />
 
-        {done ? (
+        {closed && !done ? (
+          <div className={s.doneGrid}>
+            {preview}
+            <div className={s.card}>
+              <h2 className={s.h2}>Sign-ups are closed</h2>
+              <p>Orders for Sydney&apos;s crewnecks closed {SYDNEY.deadlineLabel}. Thank you to everyone who signed up!</p>
+            </div>
+          </div>
+        ) : done ? (
           <div className={s.doneGrid}>
             {preview}
             <div className={s.card}>
