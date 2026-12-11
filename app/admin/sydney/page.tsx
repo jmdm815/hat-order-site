@@ -82,7 +82,7 @@ export default async function Page() {
                     <td className="px-3 py-2">{r.color}<div className="text-xs text-admin-ink/60">{r.backupColor}</div></td>
                     <td className="px-3 py-2">{r.size}</td>
                     <td className="px-3 py-2 whitespace-nowrap">
-                      {r.donation.method === "none" ? "—" : `${money(r.donation.amount)} ${r.donation.method === "card" ? (r.donation.demo ? "card (test)" : "card") : "Zelle (check)"}`}
+                      {r.donation.method === "none" ? "—" : `${money(r.donation.amount)} ${r.donation.method === "card" ? (r.donation.demo ? "card (test)" : r.donation.wallet === "apple_pay" ? "Apple Pay" : "card") : "Zelle (check)"}`}
                     </td>
                     <td className="px-3 py-2 whitespace-nowrap">{fmt(r.createdAt)}</td>
                   </tr>

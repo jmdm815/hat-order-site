@@ -9,7 +9,15 @@ import {
 } from "@/lib/sydney";
 
 type SquareCard = { attach: (el: HTMLElement) => Promise<void>; tokenize: () => Promise<{ status: string; token?: string; errors?: { message: string }[] }>; destroy?: () => Promise<void> };
-type SquareSdk = { payments: (appId: string, locationId: string) => { card: () => Promise<SquareCard> } };
+type PayRequest = { update: (f: { total: { amount: string; label: string } }) => boolean };
+type SquareSdk = {
+  payments: (appId: string, locationId: string) => {
+    card: () => Promise<SquareCard>;
+    paymentRequest: (o: { countryCode: string; currencyCode: string; total: { amount: string; label: string } }) => PayRequest;
+    applePay: (r: PayRequest) => Promise<SquareCard>;
+  };
+};
+const totalFor = (n: number) => ({ amount: n.toFixed(2), label: "Donation for Sydney" });
 
 const APP_ID = process.env.NEXT_PUBLIC_SQUARE_APP_ID;
 const LOC_ID = process.env.NEXT_PUBLIC_SQUARE_LOCATION_ID;
@@ -18,8 +26,15 @@ const SQUARE_READY = Boolean(APP_ID && LOC_ID);
 const SDK = SQ_ENV === "production" ? "https://web.squarecdn.com/v1/square.js" : "https://sandbox.web.squarecdn.com/v1/square.js";
 const money = (n: number) => `$${n % 1 ? n.toFixed(2) : n}`;
 
-function CardField({ cardRef }: { cardRef: React.MutableRefObject<SquareCard | null> }) {
+function CardField({ cardRef, appleRef, amount, onApple }: {
+  cardRef: React.MutableRefObject<SquareCard | null>;
+  appleRef: React.MutableRefObject<SquareCard | null>;
+  amount: number;
+  onApple: (ready: boolean) => void;
+}) {
   const box = useRef<HTMLDivElement>(null);
+  const reqRef = useRef<PayRequest | null>(null);
+  const startAmount = useRef(amount);
   const [err, setErr] = useState("");
   useEffect(() => {
     if (!SQUARE_READY) return;
@@ -37,9 +52,21 @@ function CardField({ cardRef }: { cardRef: React.MutableRefObject<SquareCard | n
           });
         }
         if (gone || !w.Square || !box.current) return;
-        const card = await w.Square.payments(APP_ID!, LOC_ID!).card();
+        const payments = w.Square.payments(APP_ID!, LOC_ID!);
+        const card = await payments.card();
         await card.attach(box.current);
         cardRef.current = card;
+        // Apple Pay shows only where it works (Safari / iPhone with a card in Wallet).
+        try {
+          const req = payments.paymentRequest({ countryCode: "US", currencyCode: "USD", total: totalFor(startAmount.current) });
+          reqRef.current = req;
+          const ap = await payments.applePay(req);
+          if (gone) return ap.destroy?.();
+          appleRef.current = ap;
+          onApple(true);
+        } catch {
+          onApple(false);
+        }
       } catch {
         setErr("The card form didn't load. Refresh the page, or choose Zelle.");
       }
@@ -48,8 +75,18 @@ function CardField({ cardRef }: { cardRef: React.MutableRefObject<SquareCard | n
       gone = true;
       cardRef.current?.destroy?.();
       cardRef.current = null;
+      appleRef.current?.destroy?.();
+      appleRef.current = null;
+      onApple(false);
     };
-  }, [cardRef]);
+  }, [cardRef, appleRef, onApple]);
+  useEffect(() => {
+    try {
+      reqRef.current?.update({ total: totalFor(amount) });
+    } catch {
+      // The Apple Pay sheet is open; it keeps the amount it opened with.
+    }
+  }, [amount]);
   if (!SQUARE_READY) return <p className={s.note}>Test mode: card payments aren&apos;t connected yet, so no card will be charged.</p>;
   return (
     <>
@@ -76,6 +113,8 @@ export default function SydneyClient() {
   const [error, setError] = useState("");
   const [done, setDone] = useState<null | { role: string; amount: number; method: DonationMethod }>(null);
   const cardRef = useRef<SquareCard | null>(null);
+  const appleRef = useRef<SquareCard | null>(null);
+  const [appleReady, setAppleReady] = useState(false);
 
   useEffect(() => {
     fetch("/api/sydney/taken").then((r) => r.json()).then((d) => setTaken(d.taken ?? [])).catch(() => {});
@@ -97,34 +136,24 @@ export default function SydneyClient() {
     if (backup === c) setBackup(COLORS.find((x) => x.name !== c)!.name);
   }
 
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
-    setError("");
-    if (!name.trim()) return setError("Add your name.");
-    if (!isEmail(email)) return setError("Add a valid email so we can send your confirmation.");
-    if (!roleText.trim()) return setError("Add the text for your crewneck.");
-    if (roleTaken) return setError(`${roleText.trim()} is already taken. Try another, like GRANDMA, AUNTIE or UNCLE.`);
-    if (preset === "custom" && !(amount >= 1)) return setError("Enter a donation of at least $1, or pick No thanks.");
+  function check(): string {
+    if (!name.trim()) return "Add your name.";
+    if (!isEmail(email)) return "Add a valid email so we can send your confirmation.";
+    if (!roleText.trim()) return "Add the text for your crewneck.";
+    if (roleTaken) return `${roleText.trim()} is already taken. Try another, like GRANDMA, AUNTIE or UNCLE.`;
+    if (preset === "custom" && !(amount >= 1)) return "Enter a donation of at least $1, or pick No thanks.";
+    return "";
+  }
+
+  async function send(sourceId: string, wallet?: "apple_pay") {
     setBusy(true);
     try {
-      let sourceId = "";
-      if (donating && method === "card") {
-        if (!SQUARE_READY) sourceId = "demo-card";
-        else {
-          const r = await cardRef.current?.tokenize();
-          if (!r || r.status !== "OK" || !r.token) {
-            setBusy(false);
-            return setError(r?.errors?.[0]?.message ?? "Check your card details.");
-          }
-          sourceId = r.token;
-        }
-      }
       const res = await fetch("/api/sydney/signup", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name, email, role: roleText, design, color, backupColor: backup, size,
-          donationMethod: donating ? method : "none", donationAmount: donating ? amount : 0, sourceId,
+          donationMethod: donating ? method : "none", donationAmount: donating ? amount : 0, sourceId, wallet,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -138,6 +167,42 @@ export default function SydneyClient() {
       setError(err instanceof Error ? err.message : "Something went wrong. Try again.");
     }
     setBusy(false);
+  }
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    const problem = check();
+    setError(problem);
+    if (problem) return;
+    let sourceId = "";
+    if (donating && method === "card") {
+      if (!SQUARE_READY) sourceId = "demo-card";
+      else {
+        setBusy(true);
+        const r = await cardRef.current?.tokenize();
+        setBusy(false);
+        if (!r || r.status !== "OK" || !r.token) return setError(r?.errors?.[0]?.message ?? "Check your card details.");
+        sourceId = r.token;
+      }
+    }
+    await send(sourceId);
+  }
+
+  // Apple Pay: the payment sheet must open straight from the tap, so nothing is awaited before tokenize().
+  async function payWithApple() {
+    const problem = check();
+    setError(problem);
+    if (problem || !appleRef.current || busy) return;
+    try {
+      const r = await appleRef.current.tokenize();
+      if (r.status !== "OK" || !r.token) {
+        if (r.status !== "Cancel") setError(r.errors?.[0]?.message ?? "Apple Pay didn't go through.");
+        return;
+      }
+      await send(r.token, "apple_pay");
+    } catch {
+      setError("Apple Pay didn't go through. Try your card instead.");
+    }
   }
 
   const preview = (
@@ -155,7 +220,7 @@ export default function SydneyClient() {
         <header className={s.head}>
           <div>
             <h1 className={s.h1}><span className={s.kid}>Sydney&apos;s</span> first birthday crewnecks</h1>
-            <p className={s.sub}>Pick a design, put your name on it, and we&apos;ll make you a free crewneck to wear to the party.</p>
+            <p className={s.sub}>Pick a design, put your name on it, and we&apos;ll make you a free crewneck to pick up at the party.</p>
           </div>
           <Sponsor />
         </header>
@@ -240,7 +305,19 @@ export default function SydneyClient() {
                       <button type="button" aria-pressed={method === "card"} onClick={() => setMethod("card")}>Card</button>
                       <button type="button" aria-pressed={method === "zelle"} onClick={() => setMethod("zelle")}>Zelle</button>
                     </div>
-                    {method === "card" ? <CardField cardRef={cardRef} /> : <ZelleBox amount={amount} />}
+                    {method === "card" ? (
+                      <>
+                        {appleReady && (
+                          <>
+                            <button type="button" className={s.applePay} onClick={payWithApple} disabled={busy || roleTaken} aria-label={`Sign up and donate ${money(amount)} with Apple Pay`} />
+                            <p className={s.or}>or pay with a card</p>
+                          </>
+                        )}
+                        <CardField cardRef={cardRef} appleRef={appleRef} amount={amount} onApple={setAppleReady} />
+                      </>
+                    ) : (
+                      <ZelleBox amount={amount} />
+                    )}
                   </>
                 )}
               </div>

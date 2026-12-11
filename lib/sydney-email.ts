@@ -17,7 +17,7 @@ function lines(s: SydneySignup): [string, string][] {
     ["Backup color", s.backupColor],
     ["Size", s.size],
   ];
-  if (s.donation.method === "card") rows.push(["Donation", `${money(s.donation.amount)} (card, paid)`]);
+  if (s.donation.method === "card") rows.push(["Donation", `${money(s.donation.amount)} (${s.donation.wallet === "apple_pay" ? "Apple Pay" : "card"}, paid)`]);
   if (s.donation.method === "zelle") rows.push(["Donation", `${money(s.donation.amount)} by Zelle`]);
   return rows;
 }

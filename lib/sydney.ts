@@ -80,5 +80,5 @@ export type SydneySignup = {
   color: string;
   backupColor: string;
   size: string;
-  donation: { method: DonationMethod; amount: number; squarePaymentId?: string; demo?: boolean };
+  donation: { method: DonationMethod; amount: number; wallet?: "apple_pay"; squarePaymentId?: string; demo?: boolean };
 };

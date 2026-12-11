@@ -63,7 +63,7 @@ export async function POST(request: Request) {
     color,
     backupColor,
     size,
-    donation: { method, amount: method === "none" ? 0 : amount },
+    donation: { method, amount: method === "none" ? 0 : amount, ...(method === "card" && b.wallet === "apple_pay" ? { wallet: "apple_pay" as const } : {}) },
   };
 
   if (method === "card") {
