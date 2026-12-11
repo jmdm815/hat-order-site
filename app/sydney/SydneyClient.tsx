@@ -150,7 +150,8 @@ export default function SydneyClient() {
   const [role, setRole] = useState("");
   const [design, setDesign] = useState<DesignKey>("A");
   const [color, setColor] = useState("Light Pink");
-  const [backup, setBackup] = useState("White");
+  const [backup, setBackup] = useState("");
+  const [giveOnly, setGiveOnly] = useState(false);
   const [size, setSize] = useState("M");
   const [preset, setPreset] = useState<number | "custom" | 0>(0);
   const [custom, setCustom] = useState("");
@@ -158,7 +159,7 @@ export default function SydneyClient() {
   const [fontsReady, setFontsReady] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [done, setDone] = useState<null | { role: string; amount: number; method: DonationMethod }>(null);
+  const [done, setDone] = useState<null | { role: string; amount: number; method: DonationMethod; giveOnly: boolean }>(null);
   const cardRef = useRef<SquareCard | null>(null);
   const appleRef = useRef<SquareCard | null>(null);
   const [appleReady, setAppleReady] = useState(false);
@@ -170,7 +171,7 @@ export default function SydneyClient() {
 
   const roleText = role.toUpperCase().slice(0, ROLE_MAX);
   const roleBad = roleProblem(roleText);
-  const roleTaken = Boolean(roleBad);
+  const roleTaken = !giveOnly && Boolean(roleBad);
   const amount = preset === "custom" ? Math.round(Number(custom) * 100) / 100 || 0 : preset;
   const donating = amount > 0;
   const art = useMemo(
@@ -179,13 +180,15 @@ export default function SydneyClient() {
   );
   function pickColor(c: string) {
     setColor(c);
-    if (backup === c) setBackup(COLORS.find((x) => x.name !== c)!.name);
+    if (backup === c) setBackup("");
   }
 
   function check(): string {
     if (!name.trim()) return "Add your name.";
     if (!isEmail(email)) return "Add a valid email so we can send your confirmation.";
+    if (giveOnly) return amount >= 1 ? "" : "Pick a donation amount of at least $1.";
     if (!roleText.trim()) return "Add the text for your crewneck.";
+    if (!backup || backup === color) return "Pick a backup color in case your first color is out of stock.";
     if (roleBad) return roleBad;
     if (preset === "custom" && !(amount >= 1)) return "Enter a donation of at least $1, or pick No thanks.";
     return "";
@@ -198,6 +201,7 @@ export default function SydneyClient() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          kind: giveOnly ? "donation" : "crewneck",
           name, email, role: roleText, design, color, backupColor: backup, size,
           donationMethod: donating ? method : "none", donationAmount: donating ? amount : 0, sourceId, wallet,
         }),
@@ -206,7 +210,7 @@ export default function SydneyClient() {
       if (!res.ok) {
         throw new Error(data.error ?? "Something went wrong. Try again.");
       }
-      setDone({ role: roleText, amount: donating ? amount : 0, method: donating ? method : "none" });
+      setDone({ role: roleText, amount: donating ? amount : 0, method: donating ? method : "none", giveOnly });
       window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong. Try again.");
@@ -283,18 +287,27 @@ export default function SydneyClient() {
           <div className={s.doneGrid}>
             {preview}
             <div className={s.card}>
-              <h2 className={s.h2}>You&apos;re signed up!</h2>
-              <p>Your <b>{done.role}</b> crewneck is on the list. We sent a confirmation to <b>{email}</b>.</p>
-              {done.method === "card" && <p>Thank you for your {money(done.amount)} gift for Sydney.</p>}
+              <h2 className={s.h2}>{done.giveOnly ? "Thank you!" : "You're signed up!"}</h2>
+              {done.giveOnly ? (
+                <p>Thank you for your gift for Sydney. We sent a confirmation to <b>{email}</b>.</p>
+              ) : (
+                <p>Your <b>{done.role}</b> crewneck is on the list. We sent a confirmation to <b>{email}</b>.</p>
+              )}
+              {done.method === "card" && !done.giveOnly && <p>Thank you for your {money(done.amount)} gift for Sydney.</p>}
               {done.method === "zelle" && <ZelleBox amount={done.amount} />}
-              <p className={s.note}>If your first color is out of stock, we&apos;ll use your backup color ({backup}).</p>
+              {!done.giveOnly && <p className={s.note}>If your first color is out of stock, we&apos;ll use your backup color ({backup}).</p>}
             </div>
           </div>
         ) : (
           <form className={s.grid} onSubmit={submit} noValidate>
             {preview}
             <div className={s.card}>
-              <h2 className={s.h2}>Make your crewneck</h2>
+              <div className={s.chips} role="group" aria-label="What would you like to do?">
+                <button type="button" aria-pressed={!giveOnly} onClick={() => { setGiveOnly(false); setError(""); }}>Get a free crewneck</button>
+                <button type="button" aria-pressed={giveOnly} onClick={() => { setGiveOnly(true); setError(""); if (preset === 0) setPreset(25); }}>Just donate</button>
+              </div>
+              {!giveOnly && (<>
+              <h2 className={s.h2} style={{ marginTop: 18 }}>Make your crewneck</h2>
               <label className={s.lab} htmlFor="sy-role">Text on your crewneck</label>
               <input id="sy-role" className={s.input} value={role} maxLength={ROLE_MAX} onChange={(e) => { setRole(e.target.value); setError(""); }} placeholder="GRANDMA, UNCLE, AUNTIE…" autoComplete="off" />
               {roleTaken ? (
@@ -316,8 +329,9 @@ export default function SydneyClient() {
                   <button type="button" key={c.name} title={c.name} aria-label={c.name} aria-pressed={color === c.name} style={{ background: c.hex }} onClick={() => pickColor(c.name)} />
                 ))}
               </div>
-              <label className={s.lab} htmlFor="sy-backup">Backup color, in case yours is out of stock</label>
-              <select id="sy-backup" className={s.input} value={backup} onChange={(e) => setBackup(e.target.value)}>
+              <label className={s.lab} htmlFor="sy-backup">Backup color, in case yours is out of stock <span className={s.req}>(required)</span></label>
+              <select id="sy-backup" className={s.input} value={backup} required aria-required="true" onChange={(e) => { setBackup(e.target.value); setError(""); }}>
+                <option value="" disabled>Choose a backup color (required)</option>
                 {COLORS.filter((c) => c.name !== color).map((c) => <option key={c.name}>{c.name}</option>)}
               </select>
 
@@ -325,6 +339,7 @@ export default function SydneyClient() {
               <div className={s.chips}>
                 {SIZES.map((z) => <button type="button" key={z} aria-pressed={size === z} onClick={() => setSize(z)}>{z}</button>)}
               </div>
+              </>)}
 
               <div className={s.two}>
                 <div>
@@ -336,13 +351,13 @@ export default function SydneyClient() {
                   <input id="sy-email" className={s.input} type="email" value={email} onChange={(e) => { setEmail(e.target.value); setError(""); }} autoComplete="email" inputMode="email" />
                 </div>
               </div>
-              <p className={s.hint}>One crewneck per email. Your confirmation goes here.</p>
+              <p className={s.hint}>{giveOnly ? "Your receipt goes here." : "One crewneck per email. Your confirmation goes here."}</p>
 
               <div className={s.give}>
                 <h3 className={s.h3}>Donate to Sydney</h3>
-                <p className={s.small}>Optional. The crewneck is free either way. All donations go toward things for Sydney and the Medina girls.</p>
+                <p className={s.small}>{giveOnly ? "" : "Optional. The crewneck is free either way. "}All donations go toward things for Sydney and the Medina girls.</p>
                 <div className={s.chips}>
-                  <button type="button" aria-pressed={preset === 0} onClick={() => setPreset(0)}>No thanks</button>
+                  {!giveOnly && <button type="button" aria-pressed={preset === 0} onClick={() => setPreset(0)}>No thanks</button>}
                   {DONATION_PRESETS.map((n) => <button type="button" key={n} aria-pressed={preset === n} onClick={() => setPreset(n)}>{money(n)}</button>)}
                   <button type="button" aria-pressed={preset === "custom"} onClick={() => setPreset("custom")}>Custom</button>
                 </div>
@@ -363,7 +378,7 @@ export default function SydneyClient() {
                       <>
                         {appleReady && (
                           <>
-                            <button type="button" className={s.applePay} onClick={payWithApple} disabled={busy || roleTaken} aria-label={`Sign up and donate ${money(amount)} with Apple Pay`} />
+                            <button type="button" className={s.applePay} onClick={payWithApple} disabled={busy || roleTaken} aria-label={`${giveOnly ? "Donate" : "Sign up and donate"} ${money(amount)} with Apple Pay`} />
                             <p className={s.or}>or pay with a card</p>
                           </>
                         )}
@@ -378,7 +393,9 @@ export default function SydneyClient() {
 
               {error && <p className={s.err} role="alert">{error}</p>}
               <button className={s.submit} type="submit" disabled={busy || roleTaken}>
-                {busy ? "Signing you up…" : donating ? (method === "card" ? `Sign up and donate ${money(amount)}` : `Sign up (I'll Zelle ${money(amount)})`) : "Sign up for my free crewneck"}
+                {giveOnly
+                  ? busy ? "Sending your gift…" : !donating ? "Pick an amount" : method === "card" ? `Donate ${money(amount)}` : `Done, I'll Zelle ${money(amount)}`
+                  : busy ? "Signing you up…" : donating ? (method === "card" ? `Sign up and donate ${money(amount)}` : `Sign up (I'll Zelle ${money(amount)})`) : "Sign up for my free crewneck"}
               </button>
             </div>
           </form>

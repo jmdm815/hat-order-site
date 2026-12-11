@@ -1,6 +1,6 @@
 import { isAdminAuthed } from "@/lib/admin-auth";
 import { listSignups } from "@/lib/sydney-store";
-import { DESIGNS } from "@/lib/sydney";
+import { designName } from "@/lib/sydney";
 
 export const dynamic = "force-dynamic";
 
@@ -13,9 +13,9 @@ export async function GET() {
     const safe = /^[=+\-@]/.test(s) ? `'${s}` : s; // keep spreadsheet formulas from running
     return `"${safe.replace(/"/g, '""')}"`;
   };
-  const head = ["Crewneck text", "Design", "Color", "Backup color", "Size", "Name", "Email", "Donation method", "Donation amount", "Square payment", "Signed up"];
+  const head = ["Type", "Crewneck text", "Design", "Color", "Backup color", "Size", "Name", "Email", "Donation method", "Donation amount", "Square payment", "Signed up"];
   const body = rows.map((r) =>
-    [r.role, DESIGNS[r.design], r.color, r.backupColor, r.size, r.name, r.email, r.donation.method, r.donation.amount || "", r.donation.squarePaymentId ?? "", r.createdAt].map(cell).join(","),
+    [r.kind === "donation" ? "Donation only" : "Crewneck", r.role, designName(r.design), r.color, r.backupColor, r.size, r.name, r.email, r.donation.method, r.donation.amount || "", r.donation.squarePaymentId ?? "", r.createdAt].map(cell).join(","),
   );
   return new Response([head.map(cell).join(","), ...body].join("\n"), {
     headers: {

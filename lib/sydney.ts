@@ -122,10 +122,14 @@ export type SydneySignup = {
   createdAt: string;
   name: string;
   email: string;
+  /** "donation" = gave without signing up for a crewneck (crewneck fields are blank). */
+  kind?: "crewneck" | "donation";
   role: string;
-  design: DesignKey;
+  design: DesignKey | "";
   color: string;
   backupColor: string;
   size: string;
   donation: { method: DonationMethod; amount: number; wallet?: "apple_pay"; squarePaymentId?: string; demo?: boolean };
 };
+
+export const designName = (k: string) => (k in DESIGNS ? DESIGNS[k as DesignKey] : "");

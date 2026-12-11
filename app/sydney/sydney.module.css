@@ -50,3 +50,4 @@
 .clock span { display:flex; flex-direction:column; align-items:center; min-width:58px; background:rgba(255,255,255,.16); border-radius:12px; padding:6px 8px; font-size:12px; line-height:1.1; }
 .clock b { font-size:26px; font-variant-numeric:tabular-nums; line-height:1.1; }
 @media (max-width:460px) { .clock span { min-width:0; flex:1; } .clock { width:100%; } }
+.req { color:var(--berry); font-weight:800; }

@@ -27,27 +27,32 @@ export async function POST(request: Request) {
   const method = String(b.donationMethod ?? "none") as DonationMethod;
   const amount = Math.round(Number(b.donationAmount ?? 0) * 100) / 100;
   const sourceId = typeof b.sourceId === "string" ? b.sourceId : "";
+  const donationOnly = b.kind === "donation";
 
   if (Date.now() >= Date.parse(SYDNEY.deadline)) return bad("Sign-ups are closed.", 403);
   if (!name) return bad("Add your name.");
   if (!isEmail(email)) return bad("Add a valid email so we can send your confirmation.");
-  if (!role) return bad("Add the text for your crewneck.");
-  const problem = roleProblem(role);
-  if (problem) return bad(problem);
-  if (!(design in DESIGNS)) return bad("Pick a design.");
-  if (!colorOk(color)) return bad("Pick a color.");
-  if (!colorOk(backupColor) || backupColor === color) return bad("Pick a backup color that's different from your first color.");
-  if (!SIZES.includes(size)) return bad("Pick a size.");
+  if (!donationOnly) {
+    if (!role) return bad("Add the text for your crewneck.");
+    const problem = roleProblem(role);
+    if (problem) return bad(problem);
+    if (!(design in DESIGNS)) return bad("Pick a design.");
+    if (!colorOk(color)) return bad("Pick a color.");
+    if (!colorOk(backupColor) || backupColor === color) return bad("Pick a backup color that's different from your first color.");
+    if (!SIZES.includes(size)) return bad("Pick a size.");
+  }
   if (!["none", "card", "zelle"].includes(method)) return bad("Pick how you'd like to donate.");
+  if (donationOnly && method === "none") return bad("Pick a donation amount.");
   if (method !== "none" && (!(amount >= 1) || amount > 5000)) return bad("Donations can be from $1 to $5,000.");
   if (method === "card" && !sourceId) return bad("Enter your card details.");
 
   const id = randomUUID();
-  if (!(await claimEmail(email, id))) {
+  // One crewneck per email. Donations on their own don't use up the email.
+  if (!donationOnly && !(await claimEmail(email, id))) {
     return bad("This email already signed up for a crewneck. Check your inbox for the confirmation.", 409);
   }
   const undo = async () => {
-    await releaseEmail(email);
+    if (!donationOnly) await releaseEmail(email);
   };
 
   const signup: SydneySignup = {
@@ -55,11 +60,12 @@ export async function POST(request: Request) {
     createdAt: new Date().toISOString(),
     name,
     email,
-    role,
-    design,
-    color,
-    backupColor,
-    size,
+    kind: donationOnly ? "donation" : "crewneck",
+    role: donationOnly ? "" : role,
+    design: donationOnly ? "" : design,
+    color: donationOnly ? "" : color,
+    backupColor: donationOnly ? "" : backupColor,
+    size: donationOnly ? "" : size,
     donation: { method, amount: method === "none" ? 0 : amount, ...(method === "card" && b.wallet === "apple_pay" ? { wallet: "apple_pay" as const } : {}) },
   };
 

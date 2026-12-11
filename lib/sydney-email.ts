@@ -1,5 +1,5 @@
 import { Resend } from "resend";
-import { DESIGNS, SYDNEY, type SydneySignup } from "./sydney";
+import { SYDNEY, designName, type SydneySignup } from "./sydney";
 
 // Confirmation email to the guest + a heads-up to the shop for each /sydney sign-up.
 // Uses the same Resend setup as lib/email.ts (RESEND_API_KEY, EMAIL_FROM,
@@ -10,13 +10,16 @@ const esc = (s: string) =>
 const money = (n: number) => `$${n.toFixed(2)}`;
 
 function lines(s: SydneySignup): [string, string][] {
-  const rows: [string, string][] = [
-    ["Text on your crewneck", s.role],
-    ["Design", DESIGNS[s.design]],
-    ["Color", s.color],
-    ["Backup color", s.backupColor],
-    ["Size", s.size],
-  ];
+  const rows: [string, string][] =
+    s.kind === "donation"
+      ? []
+      : [
+          ["Text on your crewneck", s.role],
+          ["Design", designName(s.design)],
+          ["Color", s.color],
+          ["Backup color", s.backupColor],
+          ["Size", s.size],
+        ];
   if (s.donation.method === "card") rows.push(["Donation", `${money(s.donation.amount)} (${s.donation.wallet === "apple_pay" ? "Apple Pay" : "card"}, paid)`]);
   if (s.donation.method === "zelle") rows.push(["Donation", `${money(s.donation.amount)} by Zelle`]);
   return rows;
@@ -40,6 +43,7 @@ export async function sendSydneyEmails(s: SydneySignup): Promise<void> {
   const resend = new Resend(process.env.RESEND_API_KEY);
   const from = process.env.EMAIL_FROM ?? "JM Digital Media <onboarding@resend.dev>";
   const rows = lines(s);
+  const gaveOnly = s.kind === "donation";
   const table = rows
     .map(([k, v]) => `<tr><td style="padding:4px 12px 4px 0;color:#7a5a6c;">${esc(k)}</td><td style="padding:4px 0;font-weight:bold;">${esc(v)}</td></tr>`)
     .join("");
@@ -53,22 +57,22 @@ export async function sendSydneyEmails(s: SydneySignup): Promise<void> {
     const { error } = await resend.emails.send({
       from,
       to: s.email,
-      subject: `You're signed up for ${SYDNEY.kid}'s Onederland crewneck`,
+      subject: gaveOnly ? `Thank you for your gift for ${SYDNEY.kid}` : `You're signed up for ${SYDNEY.kid}'s Onederland crewneck`,
       html: `<div style="font-family:Helvetica,Arial,sans-serif;color:#4a1832;max-width:480px;">
         <h2 style="margin:0 0 6px;">Thanks, ${esc(s.name)}!</h2>
-        <p style="margin:0 0 14px;">Your crewneck for ${esc(SYDNEY.kid)}'s first birthday is on the list. It's free, and we'll have it ready for the party.</p>
+        <p style="margin:0 0 14px;">${gaveOnly ? `Thank you for your donation for ${esc(SYDNEY.kid)}'s first birthday.` : `Your crewneck for ${esc(SYDNEY.kid)}'s first birthday is on the list. It's free, and we'll have it ready for the party.`}</p>
         <table style="border-collapse:collapse;font-size:14px;">${table}</table>
-        <p style="margin:12px 0 0;font-size:13px;color:#7a5a6c;">If your first color is out of stock, we'll use your backup color.</p>
+        ${gaveOnly ? "" : `<p style="margin:12px 0 0;font-size:13px;color:#7a5a6c;">If your first color is out of stock, we'll use your backup color.</p>`}
         ${z.html}${gift}
         <p style="margin:20px 0 0;font-size:12px;color:#999;">Crewnecks sponsored by JM Digital Media — buyjmmedia.com</p>
       </div>`,
       text: [
         `Thanks, ${s.name}!`,
-        `Your crewneck for ${SYDNEY.kid}'s first birthday is on the list.`,
+        gaveOnly ? `Thank you for your donation for ${SYDNEY.kid}'s first birthday.` : `Your crewneck for ${SYDNEY.kid}'s first birthday is on the list.`,
         "",
         ...rows.map(([k, v]) => `${k}: ${v}`),
         "",
-        "If your first color is out of stock, we'll use your backup color.",
+        gaveOnly ? "" : "If your first color is out of stock, we'll use your backup color.",
         z.text,
         s.donation.method !== "none" ? `All donations go toward things for ${SYDNEY.kid} and ${SYDNEY.family}.` : "",
         "",
@@ -88,9 +92,9 @@ export async function sendSydneyEmails(s: SydneySignup): Promise<void> {
     const { error } = await resend.emails.send({
       from,
       to: admin,
-      subject: `New ${SYDNEY.kid} crewneck sign-up: ${s.role} (${s.name})`,
+      subject: gaveOnly ? `New donation for ${SYDNEY.kid}: $${s.donation.amount.toFixed(2)} (${s.name})` : `New ${SYDNEY.kid} crewneck sign-up: ${s.role} (${s.name})`,
       html: `<div style="font-family:Helvetica,Arial,sans-serif;max-width:480px;">
-        <p style="margin:0 0 10px;"><b>${esc(s.name)}</b> &lt;${esc(s.email)}&gt; signed up.</p>
+        <p style="margin:0 0 10px;"><b>${esc(s.name)}</b> &lt;${esc(s.email)}&gt; ${gaveOnly ? "donated (no crewneck)" : "signed up"}.</p>
         <table style="border-collapse:collapse;font-size:14px;">${table}</table>
         <p style="margin:14px 0 0;font-size:13px;">All sign-ups: /admin/sydney</p>
       </div>`,

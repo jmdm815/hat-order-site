@@ -2,7 +2,7 @@ import { isAdminAuthed } from "@/lib/admin-auth";
 import AdminLoginScreen from "@/components/AdminLoginScreen";
 import AdminShell, { AdminPageHeader } from "@/components/AdminShell";
 import { listSignups } from "@/lib/sydney-store";
-import { COLORS, DESIGNS, SIZES } from "@/lib/sydney";
+import { COLORS, DESIGNS, SIZES, designName } from "@/lib/sydney";
 
 export const metadata = { title: "Sydney crewnecks · JM Digital Media" };
 export const dynamic = "force-dynamic";
@@ -14,9 +14,11 @@ const money = (n: number) => `$${n.toFixed(2)}`;
 
 export default async function Page() {
   if (!(await isAdminAuthed())) return <AdminLoginScreen />;
-  const rows = await listSignups();
-  const card = rows.filter((r) => r.donation.method === "card").reduce((t, r) => t + r.donation.amount, 0);
-  const zelle = rows.filter((r) => r.donation.method === "zelle").reduce((t, r) => t + r.donation.amount, 0);
+  const all = await listSignups();
+  const rows = all.filter((r) => r.kind !== "donation");
+  const gifts = all.filter((r) => r.kind === "donation");
+  const card = all.filter((r) => r.donation.method === "card").reduce((t, r) => t + r.donation.amount, 0);
+  const zelle = all.filter((r) => r.donation.method === "zelle").reduce((t, r) => t + r.donation.amount, 0);
   const colorsUsed = COLORS.map((c) => c.name).filter((c) => rows.some((r) => r.color === c));
   const sizesUsed = SIZES.filter((z) => rows.some((r) => r.size === z));
 
@@ -35,6 +37,26 @@ export default async function Page() {
           </div>
         ))}
       </div>
+
+      {gifts.length > 0 && (
+        <div className="mb-4 overflow-x-auto rounded-xl border border-admin-ink/10 bg-white">
+          <div className="px-3 pt-3 text-sm font-bold">Donations only (no crewneck)</div>
+          <table className="w-full min-w-[560px] text-sm">
+            <thead className="text-left text-xs text-admin-ink/60">
+              <tr><th className="px-3 py-2">Name / email</th><th className="px-3 py-2">Donation</th><th className="px-3 py-2">Given</th></tr>
+            </thead>
+            <tbody>
+              {gifts.map((r) => (
+                <tr key={r.id} className="border-t border-admin-ink/10">
+                  <td className="px-3 py-2">{r.name}<div className="text-xs text-admin-ink/60">{r.email}</div></td>
+                  <td className="px-3 py-2 whitespace-nowrap">{money(r.donation.amount)} {r.donation.method === "card" ? (r.donation.demo ? "card (test)" : r.donation.wallet === "apple_pay" ? "Apple Pay" : "card") : "Zelle (check)"}</td>
+                  <td className="px-3 py-2 whitespace-nowrap">{fmt(r.createdAt)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       {rows.length === 0 ? (
         <p className="rounded-xl border border-admin-ink/10 bg-white p-6 text-sm text-admin-ink/70">No sign-ups yet.</p>
@@ -78,7 +100,7 @@ export default async function Page() {
                   <tr key={r.id} className="border-t border-admin-ink/10 align-top">
                     <td className="px-3 py-2 font-extrabold">{r.role}</td>
                     <td className="px-3 py-2">{r.name}<div className="text-xs text-admin-ink/60">{r.email}</div></td>
-                    <td className="px-3 py-2">{DESIGNS[r.design]}</td>
+                    <td className="px-3 py-2">{designName(r.design)}</td>
                     <td className="px-3 py-2">{r.color}<div className="text-xs text-admin-ink/60">{r.backupColor}</div></td>
                     <td className="px-3 py-2">{r.size}</td>
                     <td className="px-3 py-2 whitespace-nowrap">
