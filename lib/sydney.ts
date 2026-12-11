@@ -47,20 +47,64 @@ export const DONATION_PRESETS = [5, 15, 25, 50];
 
 export const ROLE_MAX = 14;
 
-// Only one MOM and one DAD. Everything else (GRANDMA, GRANDPA, AUNT…) can repeat.
-const UNIQUE_GROUPS: Record<string, string[]> = {
-  mom: ["MOM", "MOMMY", "MOMMA", "MAMA", "MOTHER"],
-  dad: ["DAD", "DADDY", "DADA", "FATHER"],
-};
-
 export function cleanRole(s: string): string {
   return s.replace(/\s+/g, " ").trim().toUpperCase().slice(0, ROLE_MAX);
 }
 
-/** "mom" / "dad" when the text is one of the one-only names, else null. */
-export function uniqueRoleKey(role: string): string | null {
-  const bare = cleanRole(role).replace(/[^A-Z]/g, "");
-  for (const [key, words] of Object.entries(UNIQUE_GROUPS)) if (words.includes(bare)) return key;
+// MOM and DAD (and every variation) aren't offered on this sign-up; those are made separately.
+const PARENT_WORDS = [
+  "MOM", "MOMS", "MOMMY", "MOMMA", "MOMMIE", "MOMI", "MAMA", "MAMMA", "MAMI", "MAMIS", "MAMITA", "MA", "MUM", "MUMMY", "MUMMA",
+  "MOTHER", "MOMMA", "MADRE", "MAMAS", "DAD", "DADS", "DADDY", "DADDIE", "DADA", "DADDIO", "DADDYO", "PAPA", "PAPI", "PAPIS",
+  "PAPITO", "PA", "POPS", "POPPA", "FATHER", "PADRE", "PAPAS", "MOMDAD",
+];
+const PARENT_FULL = ["MOTHER", "FATHER", "MOMMY", "DADDY", "MOMMA", "MAMA", "PAPA", "PAPI", "MAMI", "MADRE", "PADRE"];
+
+// Profanity and obscene words. Long words are caught anywhere in the text;
+// short ones only as a whole word, so GRASS, CLASS or HELLO aren't blocked.
+const BAD_ANYWHERE = [
+  "FUCK", "FUK", "FCK", "PHUC", "SHIT", "SHYT", "BITCH", "BICH", "BIATCH", "CUNT", "NIGG", "NIGA", "NIGGA", "FAGG", "FAGOT",
+  "WHORE", "SLUT", "PUSSY", "COCK", "DICKHEAD", "PENIS", "VAGIN", "BOOB", "TITTIE", "TITTY", "PORN", "SEXY", "HORNY", "ASSHOLE",
+  "DUMBASS", "JACKASS", "BADASS", "SMARTASS", "BASTARD", "MOTHERF", "MOFO", "JIZZ", "DILDO", "ANAL", "ORGASM", "NUDE", "NAKED",
+  "STFU", "GTFO", "WTF", "BLOWJOB", "HANDJOB", "PENDEJ", "CHINGA", "CHINGON", "VERGA", "PINCHE", "CABRON", "MIERDA", "MARICON",
+  "CULERO", "PANOCHA", "PUTITA", "PUTAS", "NALGAS", "TETAS", "NAZI", "HITLER", "KKK", "RETARD", "WEED", "STONER", "DRUNK",
+];
+const BAD_WORDS = [
+  "ASS", "ASSES", "DICK", "DICKS", "TIT", "TITS", "CUM", "SEX", "HOE", "HOES", "HELL", "DAMN", "CRAP", "PISS", "RAPE", "PUTA", "PUTO", "JOTO",
+  "CULO", "ZORRA", "PERRA", "PEDO", "HDP", "FAG", "FAGS", "SUCK", "SUCKS", "BALLS", "NUTS", "BUTT", "BUTTS", "POOP", "PEE",
+  "KILL", "DIE", "DEAD", "GUN", "DRUGS", "BOOZE", "BEER", "420", "69",
+];
+const LEET: Record<string, string> = { "0": "O", "1": "I", "3": "E", "4": "A", "5": "S", "7": "T", "8": "B", "@": "A", "$": "S", "!": "I", "|": "I" };
+
+function norm(s: string): string {
+  return s
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .toUpperCase()
+    .replace(/[0-9@$!|]/g, (c) => LEET[c] ?? c);
+}
+
+/** Why this crewneck text can't be used, or null when it's fine. */
+export function roleProblem(role: string): string | null {
+  const raw = cleanRole(role);
+  if (!raw) return null;
+  const words = norm(raw).split(/[^A-Z]+/).filter(Boolean);
+  const joined = words.join("");
+  const squash = joined.replace(/(.)\1+/g, "$1"); // MOOOM -> MOM
+  const rawDigits: string[] = raw.toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean);
+  if (
+    words.some((w) => PARENT_WORDS.includes(w) || PARENT_WORDS.includes(w.replace(/(.)\1+/g, "$1"))) ||
+    PARENT_WORDS.includes(joined) || PARENT_WORDS.includes(squash) ||
+    PARENT_FULL.some((p) => joined === p || joined.startsWith(p) && joined.length <= p.length + 2)
+  ) {
+    return "MOM and DAD crewnecks aren't part of this sign-up. Try GRANDMA, GRANDPA, AUNTIE, UNCLE or your name.";
+  }
+  if (
+    BAD_ANYWHERE.some((b) => joined.includes(b) || squash.includes(b)) ||
+    words.some((w) => BAD_WORDS.includes(w)) ||
+    rawDigits.some((w) => BAD_WORDS.includes(w)) ||
+    BAD_WORDS.includes(joined)
+  ) {
+    return "Please choose different text for your crewneck.";
+  }
   return null;
 }
 

@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { getSquareClient, getSquareLocationId, isSquareConfigured } from "@/lib/square-client";
-import { COLORS, DESIGNS, SIZES, cleanRole, isEmail, uniqueRoleKey, type DesignKey, type DonationMethod, type SydneySignup } from "@/lib/sydney";
-import { claimEmail, claimRole, releaseEmail, releaseRole, saveSignup } from "@/lib/sydney-store";
+import { COLORS, DESIGNS, SIZES, cleanRole, isEmail, roleProblem, type DesignKey, type DonationMethod, type SydneySignup } from "@/lib/sydney";
+import { claimEmail, releaseEmail, saveSignup } from "@/lib/sydney-store";
 import { sendSydneyEmails } from "@/lib/sydney-email";
 
 export const dynamic = "force-dynamic";
@@ -31,6 +31,8 @@ export async function POST(request: Request) {
   if (!name) return bad("Add your name.");
   if (!isEmail(email)) return bad("Add a valid email so we can send your confirmation.");
   if (!role) return bad("Add the text for your crewneck.");
+  const problem = roleProblem(role);
+  if (problem) return bad(problem);
   if (!(design in DESIGNS)) return bad("Pick a design.");
   if (!colorOk(color)) return bad("Pick a color.");
   if (!colorOk(backupColor) || backupColor === color) return bad("Pick a backup color that's different from your first color.");
@@ -43,14 +45,8 @@ export async function POST(request: Request) {
   if (!(await claimEmail(email, id))) {
     return bad("This email already signed up for a crewneck. Check your inbox for the confirmation.", 409);
   }
-  const roleKey = uniqueRoleKey(role);
-  if (roleKey && !(await claimRole(roleKey, id))) {
-    await releaseEmail(email);
-    return bad(`Someone already signed up as ${roleKey === "mom" ? "MOM" : "DAD"}. Only one of those can be made.`, 409);
-  }
   const undo = async () => {
     await releaseEmail(email);
-    if (roleKey) await releaseRole(roleKey);
   };
 
   const signup: SydneySignup = {

@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import s from "./sydney.module.css";
 import { designSvg, ART_FONTS } from "@/lib/sydney-art";
 import {
-  COLORS, DESIGNS, DONATION_PRESETS, ROLE_MAX, SIZES, SYDNEY, colorImage, isEmail, uniqueRoleKey,
+  COLORS, DESIGNS, DONATION_PRESETS, ROLE_MAX, SIZES, SYDNEY, colorImage, isEmail, roleProblem,
   type DesignKey, type DonationMethod,
 } from "@/lib/sydney";
 
@@ -107,7 +107,6 @@ export default function SydneyClient() {
   const [preset, setPreset] = useState<number | "custom" | 0>(0);
   const [custom, setCustom] = useState("");
   const [method, setMethod] = useState<Exclude<DonationMethod, "none">>("card");
-  const [taken, setTaken] = useState<string[]>([]);
   const [fontsReady, setFontsReady] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -117,14 +116,13 @@ export default function SydneyClient() {
   const [appleReady, setAppleReady] = useState(false);
 
   useEffect(() => {
-    fetch("/api/sydney/taken").then((r) => r.json()).then((d) => setTaken(d.taken ?? [])).catch(() => {});
     const fams = Object.values(ART_FONTS).map(([f, w]) => document.fonts.load(`${w} 40px "${f}"`));
     Promise.allSettled(fams).then(() => setFontsReady((n) => n + 1));
   }, []);
 
   const roleText = role.toUpperCase().slice(0, ROLE_MAX);
-  const roleKey = uniqueRoleKey(roleText);
-  const roleTaken = roleKey ? taken.includes(roleKey) : false;
+  const roleBad = roleProblem(roleText);
+  const roleTaken = Boolean(roleBad);
   const amount = preset === "custom" ? Math.round(Number(custom) * 100) / 100 || 0 : preset;
   const donating = amount > 0;
   const art = useMemo(
@@ -140,7 +138,7 @@ export default function SydneyClient() {
     if (!name.trim()) return "Add your name.";
     if (!isEmail(email)) return "Add a valid email so we can send your confirmation.";
     if (!roleText.trim()) return "Add the text for your crewneck.";
-    if (roleTaken) return `${roleText.trim()} is already taken. Try another, like GRANDMA, AUNTIE or UNCLE.`;
+    if (roleBad) return roleBad;
     if (preset === "custom" && !(amount >= 1)) return "Enter a donation of at least $1, or pick No thanks.";
     return "";
   }
@@ -158,7 +156,6 @@ export default function SydneyClient() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        if (res.status === 409 && roleKey) setTaken((t) => [...new Set([...t, roleKey])]);
         throw new Error(data.error ?? "Something went wrong. Try again.");
       }
       setDone({ role: roleText, amount: donating ? amount : 0, method: donating ? method : "none" });
@@ -242,11 +239,11 @@ export default function SydneyClient() {
             <div className={s.card}>
               <h2 className={s.h2}>Make your crewneck</h2>
               <label className={s.lab} htmlFor="sy-role">Text on your crewneck</label>
-              <input id="sy-role" className={s.input} value={role} maxLength={ROLE_MAX} onChange={(e) => { setRole(e.target.value); setError(""); }} placeholder="MOM, GRANDPA, AUNTIE…" autoComplete="off" />
+              <input id="sy-role" className={s.input} value={role} maxLength={ROLE_MAX} onChange={(e) => { setRole(e.target.value); setError(""); }} placeholder="GRANDMA, UNCLE, AUNTIE…" autoComplete="off" />
               {roleTaken ? (
-                <p className={s.err}>{roleText.trim()} is already taken. Only one MOM and one DAD can be made.</p>
+                <p className={s.err}>{roleBad}</p>
               ) : (
-                <p className={s.hint}>Up to {ROLE_MAX} letters. Only one MOM and one DAD; GRANDMA, GRANDPA and others can repeat.</p>
+                <p className={s.hint}>Up to {ROLE_MAX} letters, like GRANDMA, GRANDPA, AUNTIE, UNCLE or your name.</p>
               )}
 
               <span className={s.lab}>Design</span>

@@ -5,8 +5,7 @@ import type { SydneySignup } from "./sydney";
 // Storage for /sydney sign-ups (Vercel Blob, private). Falls back to memory
 // when BLOB_READ_WRITE_TOKEN isn't set (local dev).
 //
-// Uniqueness: one sign-up per email and one MOM / one DAD. Each is claimed by
-// creating a small "claim" blob with allowOverwrite: false, so two people
+// Uniqueness: one sign-up per email, claimed by creating a small "claim" blob with allowOverwrite: false, so two people
 // pressing submit at the same moment can't both get it.
 
 const PREFIX = "sydney/";
@@ -15,7 +14,6 @@ const mem = new Map<string, string>();
 
 const emailKey = (email: string) =>
   `${PREFIX}claims/email-${createHash("sha256").update(email.trim().toLowerCase()).digest("hex").slice(0, 32)}.json`;
-const roleKey = (key: string) => `${PREFIX}claims/role-${key}.json`;
 const signupKey = (id: string) => `${PREFIX}signups/${id}.json`;
 
 async function readJson<T>(pathname: string): Promise<T | null> {
@@ -69,14 +67,6 @@ async function release(pathname: string): Promise<void> {
 
 export const claimEmail = (email: string, id: string) => claim(emailKey(email), { id });
 export const releaseEmail = (email: string) => release(emailKey(email));
-export const claimRole = (key: string, id: string) => claim(roleKey(key), { id });
-export const releaseRole = (key: string) => release(roleKey(key));
-
-export async function takenRoles(): Promise<string[]> {
-  const out: string[] = [];
-  for (const k of ["mom", "dad"]) if (await readJson(roleKey(k))) out.push(k);
-  return out;
-}
 
 export async function saveSignup(s: SydneySignup): Promise<void> {
   const body = JSON.stringify(s);
