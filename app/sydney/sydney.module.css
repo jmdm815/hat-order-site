@@ -1,0 +1,43 @@
+/* Sydney's Onederland sign-up: its own look, separate from the JM site. */
+.page { --bg:#fde8ec; --card:#fff; --ink:#4a1832; --soft:#8a5a70; --berry:#c2185b; --rule:#f3c6d2; --sun:#fff4d6;
+  flex:1; min-height:100vh; background:var(--bg); color:var(--ink); font:16px/1.55 Nunito, system-ui, sans-serif;
+  padding:clamp(20px,4vw,48px) max(5vw,16px) 32px; padding-top:calc(env(safe-area-inset-top,0px) + clamp(20px,4vw,48px)); }
+.page * { box-sizing:border-box; min-width:0; }
+.wrap { max-width:1160px; margin:0 auto; }
+.head { display:flex; justify-content:space-between; align-items:flex-start; gap:20px; flex-wrap:wrap; }
+.h1 { font:800 clamp(30px,4.6vw,48px)/1.08 Nunito, sans-serif; letter-spacing:-.02em; margin:0; }
+.kid { font-family:"Dancing Script", cursive; color:var(--berry); font-size:1.2em; }
+.sub { color:var(--soft); margin:.4em 0 0; font-size:17px; max-width:60ch; }
+.sponsor { display:inline-flex; align-items:center; gap:10px; background:var(--card); border:2px solid var(--rule); border-radius:999px; padding:6px 16px 6px 6px; color:var(--ink); text-decoration:none; font-size:13px; line-height:1.2; flex:none; }
+.sponsor img { width:44px; height:44px; border-radius:50%; object-fit:contain; background:#1c2338; padding:4px; }
+.sponsor b { font-size:15px; }
+.grid, .doneGrid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:clamp(18px,3vw,36px); margin-top:24px; align-items:start; }
+.stage { position:sticky; top:12px; background:#fff; border-radius:28px; border:2px solid var(--rule); overflow:hidden; }
+.stage svg { display:block; width:100%; height:auto; }
+.card { background:var(--card); border-radius:24px; border:2px solid var(--rule); padding:clamp(18px,3vw,28px); }
+.h2 { font:800 24px/1.2 Nunito, sans-serif; margin:0 0 6px; }
+.h3 { font:800 20px/1.2 Nunito, sans-serif; margin:0 0 4px; }
+.lab { display:block; font-weight:700; margin:16px 0 6px; }
+.input { width:100%; font:600 17px Nunito, sans-serif; padding:11px 14px; border-radius:14px; border:2px solid var(--rule); background:#fff7f9; color:var(--ink); }
+.input:focus { outline:3px solid #7cb7e8; outline-offset:1px; }
+.hint, .small, .note { font-size:14px; color:var(--soft); margin:6px 0 0; }
+.err { color:#b3123f; font-weight:700; font-size:15px; margin:8px 0 0; }
+.chips { display:flex; flex-wrap:wrap; gap:8px; }
+.chips button { min-height:44px; padding:0 14px; border-radius:12px; border:2px solid var(--rule); background:#fff7f9; color:var(--ink); font:700 15px Nunito, sans-serif; cursor:pointer; }
+.chips button[aria-pressed="true"] { background:var(--berry); border-color:var(--berry); color:#fff; }
+.swatches { display:flex; flex-wrap:wrap; gap:9px; }
+.swatches button { width:40px; height:40px; border-radius:50%; border:2px solid var(--rule); cursor:pointer; }
+.swatches button[aria-pressed="true"] { outline:3px solid var(--berry); outline-offset:3px; }
+.two { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+.give { margin-top:22px; padding-top:18px; border-top:2px dashed var(--rule); }
+.give .chips { margin-top:10px; }
+.custom { display:flex; align-items:center; gap:8px; margin-top:10px; max-width:220px; font-weight:800; font-size:18px; }
+.cardBox { margin-top:10px; min-height:56px; }
+.zelle { margin-top:10px; background:var(--sun); border-radius:14px; padding:12px 14px; }
+.zelle p { margin:2px 0; }
+.submit { margin-top:22px; width:100%; min-height:54px; border:0; border-radius:999px; background:var(--berry); color:#fff; font:800 18px Nunito, sans-serif; cursor:pointer; }
+.submit:disabled { opacity:.55; cursor:default; }
+.foot { margin-top:36px; display:flex; flex-wrap:wrap; align-items:center; gap:14px; color:var(--soft); font-size:14px; }
+.foot p { margin:0; }
+@media (max-width:820px) { .grid, .doneGrid { grid-template-columns:minmax(0,1fr); } .stage { position:relative; top:0; } }
+@media (max-width:460px) { .two { grid-template-columns:1fr; } }

@@ -1,0 +1,283 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import s from "./sydney.module.css";
+import { designSvg, ART_FONTS } from "@/lib/sydney-art";
+import {
+  COLORS, DESIGNS, DONATION_PRESETS, ROLE_MAX, SIZES, SYDNEY, colorImage, isEmail, uniqueRoleKey,
+  type DesignKey, type DonationMethod,
+} from "@/lib/sydney";
+
+type SquareCard = { attach: (el: HTMLElement) => Promise<void>; tokenize: () => Promise<{ status: string; token?: string; errors?: { message: string }[] }>; destroy?: () => Promise<void> };
+type SquareSdk = { payments: (appId: string, locationId: string) => { card: () => Promise<SquareCard> } };
+
+const APP_ID = process.env.NEXT_PUBLIC_SQUARE_APP_ID;
+const LOC_ID = process.env.NEXT_PUBLIC_SQUARE_LOCATION_ID;
+const SQ_ENV = process.env.NEXT_PUBLIC_SQUARE_ENVIRONMENT ?? "sandbox";
+const SQUARE_READY = Boolean(APP_ID && LOC_ID);
+const SDK = SQ_ENV === "production" ? "https://web.squarecdn.com/v1/square.js" : "https://sandbox.web.squarecdn.com/v1/square.js";
+const money = (n: number) => `$${n % 1 ? n.toFixed(2) : n}`;
+
+function CardField({ cardRef }: { cardRef: React.MutableRefObject<SquareCard | null> }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    if (!SQUARE_READY) return;
+    let gone = false;
+    (async () => {
+      try {
+        const w = window as unknown as { Square?: SquareSdk };
+        if (!w.Square) {
+          await new Promise<void>((ok, no) => {
+            const el = document.createElement("script");
+            el.src = SDK;
+            el.onload = () => ok();
+            el.onerror = () => no(new Error("load"));
+            document.body.appendChild(el);
+          });
+        }
+        if (gone || !w.Square || !box.current) return;
+        const card = await w.Square.payments(APP_ID!, LOC_ID!).card();
+        await card.attach(box.current);
+        cardRef.current = card;
+      } catch {
+        setErr("The card form didn't load. Refresh the page, or choose Zelle.");
+      }
+    })();
+    return () => {
+      gone = true;
+      cardRef.current?.destroy?.();
+      cardRef.current = null;
+    };
+  }, [cardRef]);
+  if (!SQUARE_READY) return <p className={s.note}>Test mode: card payments aren&apos;t connected yet, so no card will be charged.</p>;
+  return (
+    <>
+      <div ref={box} className={s.cardBox} />
+      {err && <p className={s.err}>{err}</p>}
+    </>
+  );
+}
+
+export default function SydneyClient() {
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [role, setRole] = useState("");
+  const [design, setDesign] = useState<DesignKey>("A");
+  const [color, setColor] = useState("Light Pink");
+  const [backup, setBackup] = useState("White");
+  const [size, setSize] = useState("M");
+  const [preset, setPreset] = useState<number | "custom" | 0>(0);
+  const [custom, setCustom] = useState("");
+  const [method, setMethod] = useState<Exclude<DonationMethod, "none">>("card");
+  const [taken, setTaken] = useState<string[]>([]);
+  const [fontsReady, setFontsReady] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [done, setDone] = useState<null | { role: string; amount: number; method: DonationMethod }>(null);
+  const cardRef = useRef<SquareCard | null>(null);
+
+  useEffect(() => {
+    fetch("/api/sydney/taken").then((r) => r.json()).then((d) => setTaken(d.taken ?? [])).catch(() => {});
+    const fams = Object.values(ART_FONTS).map(([f, w]) => document.fonts.load(`${w} 40px "${f}"`));
+    Promise.allSettled(fams).then(() => setFontsReady((n) => n + 1));
+  }, []);
+
+  const roleText = role.toUpperCase().slice(0, ROLE_MAX);
+  const roleKey = uniqueRoleKey(roleText);
+  const roleTaken = roleKey ? taken.includes(roleKey) : false;
+  const amount = preset === "custom" ? Math.round(Number(custom) * 100) / 100 || 0 : preset;
+  const donating = amount > 0;
+  const art = useMemo(
+    () => (fontsReady > 0 ? designSvg(design, SYDNEY.kid, roleText.trim() || "YOUR TEXT") : null),
+    [design, roleText, fontsReady],
+  );
+  function pickColor(c: string) {
+    setColor(c);
+    if (backup === c) setBackup(COLORS.find((x) => x.name !== c)!.name);
+  }
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setError("");
+    if (!name.trim()) return setError("Add your name.");
+    if (!isEmail(email)) return setError("Add a valid email so we can send your confirmation.");
+    if (!roleText.trim()) return setError("Add the text for your crewneck.");
+    if (roleTaken) return setError(`${roleText.trim()} is already taken. Try another, like GRANDMA, AUNTIE or UNCLE.`);
+    if (preset === "custom" && !(amount >= 1)) return setError("Enter a donation of at least $1, or pick No thanks.");
+    setBusy(true);
+    try {
+      let sourceId = "";
+      if (donating && method === "card") {
+        if (!SQUARE_READY) sourceId = "demo-card";
+        else {
+          const r = await cardRef.current?.tokenize();
+          if (!r || r.status !== "OK" || !r.token) {
+            setBusy(false);
+            return setError(r?.errors?.[0]?.message ?? "Check your card details.");
+          }
+          sourceId = r.token;
+        }
+      }
+      const res = await fetch("/api/sydney/signup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name, email, role: roleText, design, color, backupColor: backup, size,
+          donationMethod: donating ? method : "none", donationAmount: donating ? amount : 0, sourceId,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (res.status === 409 && roleKey) setTaken((t) => [...new Set([...t, roleKey])]);
+        throw new Error(data.error ?? "Something went wrong. Try again.");
+      }
+      setDone({ role: roleText, amount: donating ? amount : 0, method: donating ? method : "none" });
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Something went wrong. Try again.");
+    }
+    setBusy(false);
+  }
+
+  const preview = (
+    <div className={s.stage}>
+      <svg viewBox="0 0 800 800" role="img" aria-label={`${DESIGNS[design]} design on a ${color} crewneck`}>
+        <image href={colorImage(color)} x="0" y="0" width="800" height="800" />
+        {art && <svg x="262" y="132" width="276" height="330" viewBox={art.viewBox} preserveAspectRatio="xMidYMin meet" dangerouslySetInnerHTML={{ __html: art.inner }} />}
+      </svg>
+    </div>
+  );
+
+  return (
+    <div className={s.page}>
+      <div className={s.wrap}>
+        <header className={s.head}>
+          <div>
+            <h1 className={s.h1}><span className={s.kid}>Sydney&apos;s</span> first birthday crewnecks</h1>
+            <p className={s.sub}>Pick a design, put your name on it, and we&apos;ll make you a free crewneck to wear to the party.</p>
+          </div>
+          <Sponsor />
+        </header>
+
+        {done ? (
+          <div className={s.doneGrid}>
+            {preview}
+            <div className={s.card}>
+              <h2 className={s.h2}>You&apos;re signed up!</h2>
+              <p>Your <b>{done.role}</b> crewneck is on the list. We sent a confirmation to <b>{email}</b>.</p>
+              {done.method === "card" && <p>Thank you for your {money(done.amount)} gift for Sydney&apos;s future.</p>}
+              {done.method === "zelle" && <ZelleBox amount={done.amount} />}
+              <p className={s.note}>If your first color is out of stock, we&apos;ll use your backup color ({backup}).</p>
+            </div>
+          </div>
+        ) : (
+          <form className={s.grid} onSubmit={submit} noValidate>
+            {preview}
+            <div className={s.card}>
+              <h2 className={s.h2}>Make your crewneck</h2>
+              <label className={s.lab} htmlFor="sy-role">Text on your crewneck</label>
+              <input id="sy-role" className={s.input} value={role} maxLength={ROLE_MAX} onChange={(e) => { setRole(e.target.value); setError(""); }} placeholder="MOM, GRANDPA, AUNTIE…" autoComplete="off" />
+              {roleTaken ? (
+                <p className={s.err}>{roleText.trim()} is already taken. Only one MOM and one DAD can be made.</p>
+              ) : (
+                <p className={s.hint}>Up to {ROLE_MAX} letters. Only one MOM and one DAD; GRANDMA, GRANDPA and others can repeat.</p>
+              )}
+
+              <span className={s.lab}>Design</span>
+              <div className={s.chips}>
+                {(Object.keys(DESIGNS) as DesignKey[]).map((k) => (
+                  <button type="button" key={k} aria-pressed={design === k} onClick={() => setDesign(k)}>{DESIGNS[k]}</button>
+                ))}
+              </div>
+
+              <span className={s.lab}>Color: <b>{color}</b></span>
+              <div className={s.swatches}>
+                {COLORS.map((c) => (
+                  <button type="button" key={c.name} title={c.name} aria-label={c.name} aria-pressed={color === c.name} style={{ background: c.hex }} onClick={() => pickColor(c.name)} />
+                ))}
+              </div>
+              <label className={s.lab} htmlFor="sy-backup">Backup color, in case yours is out of stock</label>
+              <select id="sy-backup" className={s.input} value={backup} onChange={(e) => setBackup(e.target.value)}>
+                {COLORS.filter((c) => c.name !== color).map((c) => <option key={c.name}>{c.name}</option>)}
+              </select>
+
+              <span className={s.lab}>Size (adult)</span>
+              <div className={s.chips}>
+                {SIZES.map((z) => <button type="button" key={z} aria-pressed={size === z} onClick={() => setSize(z)}>{z}</button>)}
+              </div>
+
+              <div className={s.two}>
+                <div>
+                  <label className={s.lab} htmlFor="sy-name">Your name</label>
+                  <input id="sy-name" className={s.input} value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" />
+                </div>
+                <div>
+                  <label className={s.lab} htmlFor="sy-email">Email</label>
+                  <input id="sy-email" className={s.input} type="email" value={email} onChange={(e) => { setEmail(e.target.value); setError(""); }} autoComplete="email" inputMode="email" />
+                </div>
+              </div>
+              <p className={s.hint}>One crewneck per email. Your confirmation goes here.</p>
+
+              <div className={s.give}>
+                <h3 className={s.h3}>Donate to Sydney&apos;s future</h3>
+                <p className={s.small}>Optional. The crewneck is free either way. All donations go toward things for Sydney and the Medina girls.</p>
+                <div className={s.chips}>
+                  <button type="button" aria-pressed={preset === 0} onClick={() => setPreset(0)}>No thanks</button>
+                  {DONATION_PRESETS.map((n) => <button type="button" key={n} aria-pressed={preset === n} onClick={() => setPreset(n)}>{money(n)}</button>)}
+                  <button type="button" aria-pressed={preset === "custom"} onClick={() => setPreset("custom")}>Custom</button>
+                </div>
+                {preset === "custom" && (
+                  <div className={s.custom}>
+                    <span>$</span>
+                    <input className={s.input} inputMode="decimal" value={custom} onChange={(e) => setCustom(e.target.value.replace(/[^\d.]/g, ""))} placeholder="Amount" aria-label="Custom donation amount" />
+                  </div>
+                )}
+                {donating && (
+                  <>
+                    <span className={s.lab}>Pay with</span>
+                    <div className={s.chips}>
+                      <button type="button" aria-pressed={method === "card"} onClick={() => setMethod("card")}>Card</button>
+                      <button type="button" aria-pressed={method === "zelle"} onClick={() => setMethod("zelle")}>Zelle</button>
+                    </div>
+                    {method === "card" ? <CardField cardRef={cardRef} /> : <ZelleBox amount={amount} />}
+                  </>
+                )}
+              </div>
+
+              {error && <p className={s.err} role="alert">{error}</p>}
+              <button className={s.submit} type="submit" disabled={busy || roleTaken}>
+                {busy ? "Signing you up…" : donating ? (method === "card" ? `Sign up and donate ${money(amount)}` : `Sign up (I'll Zelle ${money(amount)})`) : "Sign up for my free crewneck"}
+              </button>
+            </div>
+          </form>
+        )}
+
+        <footer className={s.foot}>
+          <Sponsor />
+          <p>Crewnecks are {SYDNEY.garment}s, printed by JM Digital Media in Rosenberg, TX.</p>
+        </footer>
+      </div>
+    </div>
+  );
+}
+
+function ZelleBox({ amount }: { amount: number }) {
+  const z = SYDNEY.zelle;
+  return (
+    <div className={s.zelle}>
+      <p>Send <b>{money(amount)}</b> by Zelle to <b>{z.phone}</b>.</p>
+      <p>It goes to {z.name} (it may show as {z.altName}).</p>
+    </div>
+  );
+}
+
+function Sponsor() {
+  return (
+    <a className={s.sponsor} href="https://buyjmmedia.com" target="_blank" rel="noopener">
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src="/brand/jm-logo.png" alt="" width={44} height={44} />
+      <span>Sponsored by<br /><b>JM Digital Media</b></span>
+    </a>
+  );
+}
