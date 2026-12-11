@@ -144,7 +144,7 @@ export default function SydneyClient() {
     <div className={s.stage}>
       <svg viewBox="0 0 800 800" role="img" aria-label={`${DESIGNS[design]} design on a ${color} crewneck`}>
         <image href={colorImage(color)} x="0" y="0" width="800" height="800" />
-        {art && <svg x="262" y="132" width="276" height="330" viewBox={art.viewBox} preserveAspectRatio="xMidYMin meet" dangerouslySetInnerHTML={{ __html: art.inner }} />}
+        {art && <svg x="241" y="165" width="318" height="380" viewBox={art.viewBox} preserveAspectRatio="xMidYMin meet" dangerouslySetInnerHTML={{ __html: art.inner }} />}
       </svg>
     </div>
   );
