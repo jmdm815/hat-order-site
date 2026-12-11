@@ -4,7 +4,7 @@ import { ART_FONT_CSS } from "@/lib/sydney-art";
 
 export const metadata: Metadata = {
   title: "Sydney's Onederland crewnecks",
-  description: "Pick your free crewneck for Sydney's first birthday, and add a gift for Sydney's future if you'd like.",
+  description: "Pick your free crewneck for Sydney's first birthday, and add a gift for Sydney if you'd like.",
   appleWebApp: { title: "Sydney's Onederland" },
 };
 

@@ -228,7 +228,7 @@ export default function SydneyClient() {
             <div className={s.card}>
               <h2 className={s.h2}>You&apos;re signed up!</h2>
               <p>Your <b>{done.role}</b> crewneck is on the list. We sent a confirmation to <b>{email}</b>.</p>
-              {done.method === "card" && <p>Thank you for your {money(done.amount)} gift for Sydney&apos;s future.</p>}
+              {done.method === "card" && <p>Thank you for your {money(done.amount)} gift for Sydney.</p>}
               {done.method === "zelle" && <ZelleBox amount={done.amount} />}
               <p className={s.note}>If your first color is out of stock, we&apos;ll use your backup color ({backup}).</p>
             </div>
@@ -282,7 +282,7 @@ export default function SydneyClient() {
               <p className={s.hint}>One crewneck per email. Your confirmation goes here.</p>
 
               <div className={s.give}>
-                <h3 className={s.h3}>Donate to Sydney&apos;s future</h3>
+                <h3 className={s.h3}>Donate to Sydney</h3>
                 <p className={s.small}>Optional. The crewneck is free either way. All donations go toward things for Sydney and the Medina girls.</p>
                 <div className={s.chips}>
                   <button type="button" aria-pressed={preset === 0} onClick={() => setPreset(0)}>No thanks</button>
