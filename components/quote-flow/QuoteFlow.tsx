@@ -18,6 +18,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import AdminShell from "@/components/AdminShell";
+import AdminInvoicePaymentModal from "@/components/AdminInvoicePaymentModal";
 import { productPreviewImageUrl } from "@/lib/product-image";
 import type { QuoteRecord } from "@/lib/quotes-store";
 import type { ComputedQuote, QuoteInput, QuoteLineInput, QuoteLineResult, QuoteSizeInput } from "@/lib/quote";
@@ -256,7 +257,7 @@ const fieldCls =
 const labelCls = "block text-xs font-medium text-admin-ink/70 mb-1";
 const primaryBtn =
   "text-sm font-semibold px-4 py-2 rounded-xl bg-green-600 text-white hover:bg-green-700 disabled:opacity-40 disabled:cursor-not-allowed";
-const ghostBtn = "text-sm px-3 py-2 rounded-xl border border-admin-ink/20 text-admin-ink hover:bg-admin-ink/5";
+const ghostBtn = "text-sm px-3 py-2 rounded-xl border border-admin-ink/20 text-admin-ink hover:bg-admin-ink/5 disabled:opacity-40";
 
 export default function QuoteFlow({ quoteId, startAdding = false }: { quoteId?: string; startAdding?: boolean }) {
   const router = useRouter();
@@ -273,6 +274,48 @@ export default function QuoteFlow({ quoteId, startAdding = false }: { quoteId?: 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [menuFor, setMenuFor] = useState<number | null>(null);
+  const [actionBusy, setActionBusy] = useState<"invoice" | "order" | null>(null);
+  // Record payment (invoice side): the same modal the classic builder and the
+  // invoices list use, so cash/check/Zelle/card entries land in one place.
+  const [paymentOpen, setPaymentOpen] = useState(false);
+
+  // Convert to invoice: makes the linked invoice (or reuses the one already
+  // made from this quote) and opens it here in the new flow.
+  async function convertToInvoice() {
+    if (!record) return;
+    setActionBusy("invoice");
+    setError(null);
+    try {
+      const res = await fetch(`/api/admin/quotes/${record.id}/convert`, { method: "POST" });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.record?.id) throw new Error(data?.error ?? "Couldn't convert this quote to an invoice.");
+      router.push(`/admin/quote-flow/${data.record.id}`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't convert this quote to an invoice.");
+      setActionBusy(null);
+    }
+  }
+
+  // Convert to order: turns this record into an order in place (it keeps its
+  // QT/INV number) and opens it in Orders.
+  async function convertToOrder() {
+    if (!record) return;
+    setActionBusy("order");
+    setError(null);
+    try {
+      const res = await fetch(`/api/admin/quotes/${record.id}/to-order`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error ?? "Couldn't convert this to an order.");
+      router.push(`/admin/orders/${record.id}`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't convert this to an order.");
+      setActionBusy(null);
+    }
+  }
 
   // Lookups shared by the pop-up and the line editor.
   useEffect(() => {
@@ -479,14 +522,58 @@ export default function QuoteFlow({ quoteId, startAdding = false }: { quoteId?: 
               <p className="text-xs text-admin-ink/60 mt-0.5">New quote flow · same quote as the classic builder</p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <a className={ghostBtn} href={`/api/admin/quotes/${record.id}/pdf`} target="_blank" rel="noreferrer">
-                Download PDF
+              <a
+                className={ghostBtn}
+                href={`/api/admin/quotes/${record.id}/pdf?mode=${isInvoice ? "invoice" : "customer"}`}
+                target="_blank"
+                rel="noreferrer"
+              >
+                Customer PDF
               </a>
+              <a
+                className={ghostBtn}
+                href={`/api/admin/quotes/${record.id}/pdf?mode=internal`}
+                target="_blank"
+                rel="noreferrer"
+                title="The company copy, with cost"
+              >
+                Company PDF
+              </a>
+              <a className={ghostBtn} href={`/api/admin/quotes/${record.id}/pdf?mode=work-order`} target="_blank" rel="noreferrer">
+                Work order
+              </a>
+              {isInvoice && (
+                <button className={ghostBtn} onClick={() => setPaymentOpen(true)}>
+                  {(record.amountPaid ?? 0) >= record.computed.grandTotal - 0.005 && record.computed.grandTotal > 0
+                    ? "Paid · payments"
+                    : (record.amountPaid ?? 0) > 0
+                      ? `Record payment · $${Math.max(0, record.computed.grandTotal - (record.amountPaid ?? 0)).toFixed(2)} due`
+                      : "Record payment"}
+                </button>
+              )}
+              {!isInvoice && (
+                <button className={ghostBtn} disabled={actionBusy !== null} onClick={convertToInvoice}>
+                  {actionBusy === "invoice" ? "Converting…" : record.linkedInvoiceId ? "View invoice" : "Convert to invoice"}
+                </button>
+              )}
+              {record.order ? (
+                <Link className={ghostBtn} href={`/admin/orders/${record.id}`}>
+                  View order #{record.order.number}
+                </Link>
+              ) : (
+                <button className={ghostBtn} disabled={actionBusy !== null} onClick={convertToOrder}>
+                  {actionBusy === "order" ? "Converting…" : "Convert to order"}
+                </button>
+              )}
               <Link className={ghostBtn} href={`/admin/quotes/${record.id}`}>
                 Open in classic builder
               </Link>
             </div>
           </div>
+
+          {paymentOpen && (
+            <AdminInvoicePaymentModal record={record} onClose={() => setPaymentOpen(false)} onUpdated={(r) => setRecord(r)} />
+          )}
 
           {error && (
             <p role="alert" className="mb-4 rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800">
