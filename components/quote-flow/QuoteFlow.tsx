@@ -18,6 +18,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import AdminShell from "@/components/AdminShell";
+import AdminInvoicePaymentModal from "@/components/AdminInvoicePaymentModal";
 import { productPreviewImageUrl } from "@/lib/product-image";
 import type { QuoteRecord } from "@/lib/quotes-store";
 import type { ComputedQuote, QuoteInput, QuoteLineInput, QuoteLineResult, QuoteSizeInput } from "@/lib/quote";
@@ -274,6 +275,9 @@ export default function QuoteFlow({ quoteId, startAdding = false }: { quoteId?: 
   const [error, setError] = useState<string | null>(null);
   const [menuFor, setMenuFor] = useState<number | null>(null);
   const [actionBusy, setActionBusy] = useState<"invoice" | "order" | null>(null);
+  // Record payment (invoice side): the same modal the classic builder and the
+  // invoices list use, so cash/check/Zelle/card entries land in one place.
+  const [paymentOpen, setPaymentOpen] = useState(false);
 
   // Convert to invoice: makes the linked invoice (or reuses the one already
   // made from this quote) and opens it here in the new flow.
@@ -538,6 +542,15 @@ export default function QuoteFlow({ quoteId, startAdding = false }: { quoteId?: 
               <a className={ghostBtn} href={`/api/admin/quotes/${record.id}/pdf?mode=work-order`} target="_blank" rel="noreferrer">
                 Work order
               </a>
+              {isInvoice && (
+                <button className={ghostBtn} onClick={() => setPaymentOpen(true)}>
+                  {(record.amountPaid ?? 0) >= record.computed.grandTotal - 0.005 && record.computed.grandTotal > 0
+                    ? "Paid · payments"
+                    : (record.amountPaid ?? 0) > 0
+                      ? `Record payment · $${Math.max(0, record.computed.grandTotal - (record.amountPaid ?? 0)).toFixed(2)} due`
+                      : "Record payment"}
+                </button>
+              )}
               {!isInvoice && (
                 <button className={ghostBtn} disabled={actionBusy !== null} onClick={convertToInvoice}>
                   {actionBusy === "invoice" ? "Converting…" : record.linkedInvoiceId ? "View invoice" : "Convert to invoice"}
@@ -557,6 +570,10 @@ export default function QuoteFlow({ quoteId, startAdding = false }: { quoteId?: 
               </Link>
             </div>
           </div>
+
+          {paymentOpen && (
+            <AdminInvoicePaymentModal record={record} onClose={() => setPaymentOpen(false)} onUpdated={(r) => setRecord(r)} />
+          )}
 
           {error && (
             <p role="alert" className="mb-4 rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800">
