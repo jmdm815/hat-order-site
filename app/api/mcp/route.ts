@@ -95,15 +95,46 @@ function boxItems(raw: unknown): BoxItem[] {
   return items;
 }
 
+const BOX_WAREHOUSES = ["Seattle", "Cincinnati", "Dallas", "Reno", "Robbinsville", "Jacksonville", "Minneapolis", "Phoenix", "Richmond"];
+
+// Optional per-line warehouse Jhairson picked, keyed like the stock map.
+function boxWarehouses(raw: unknown): Map<string, string> {
+  const picks = new Map<string, string>();
+  for (const r of (Array.isArray(raw) ? raw : []) as Json[]) {
+    const w = str(r?.warehouse).trim();
+    if (!w) continue;
+    const name = BOX_WAREHOUSES.find((n) => n.toLowerCase() === w.toLowerCase());
+    if (!name) throw new ToolError(`Unknown warehouse "${w}". Use one of: ${BOX_WAREHOUSES.join(", ")}.`);
+    const key = `${str(r.style ?? r.styleNumber).trim().toUpperCase()}|${str(r.color ?? r.colorName).trim().toLowerCase()}|${str(r.size).trim().toUpperCase()}`;
+    picks.set(key, name);
+  }
+  return picks;
+}
+
 async function sanmarAddToBox(raw: unknown, dryRun: boolean) {
   const items = boxItems(raw);
+  const picks = boxWarehouses(raw);
   // Dallas first; a size Dallas can't cover comes from the warehouse with the most.
+  // A line with its own `warehouse` comes from that one (it must have enough).
   const stock = new Map<string, { name: string; qty: number }[]>();
   for (const style of Array.from(new Set(items.map((i) => i.style)))) {
     const parts = await getSanmarInventory(style);
     for (const p of parts ?? []) stock.set(`${style}|${p.color.toLowerCase()}|${p.size.toUpperCase()}`, p.warehouses);
   }
+  for (const it of items) {
+    const key = `${it.style}|${it.color.toLowerCase()}|${it.size}`;
+    const pick = picks.get(key);
+    if (!pick) continue;
+    const whs = stock.get(key);
+    const have = whs?.find((w) => w.name === pick)?.qty ?? 0;
+    if (whs && have < it.qty) {
+      const other = whs.filter((w) => w.qty >= it.qty).map((w) => `${w.name} ${w.qty}`).join(", ");
+      throw new ToolError(`${it.style} ${it.color} ${it.size}: ${pick} has ${have}, need ${it.qty}. Warehouses with enough: ${other || "none"}. Nothing was added.`);
+    }
+  }
   const warehouseFor = (it: BoxItem) => {
+    const pick = picks.get(`${it.style}|${it.color.toLowerCase()}|${it.size}`);
+    if (pick) return pick;
     const whs = stock.get(`${it.style}|${it.color.toLowerCase()}|${it.size}`);
     if (!whs) return "Dallas";
     const dallas = whs.find((w) => w.name === "Dallas");
@@ -525,13 +556,13 @@ const TOOLS: Tool[] = [
     name: "sanmar_add_to_box",
     title: "Add items to the SanMar shopping box",
     description:
-      "Adds blanks to the sanmar.com shopping box with the shop's own SanMar sign-in: Dallas first, otherwise the warehouse with the most. It NEVER checks out and never removes anything; Jhairson reviews and checks out on sanmar.com. Only call it when he asks to add to the SanMar cart. Set dryRun to rehearse without adding.",
+      "Adds blanks to the sanmar.com shopping box with the shop's own SanMar sign-in: Dallas first, otherwise the warehouse with the most, unless a line names its own warehouse (Seattle, Cincinnati, Dallas, Reno, Robbinsville, Jacksonville, Minneapolis, Phoenix, Richmond), which must have enough stock. It NEVER checks out and never removes anything; Jhairson reviews and checks out on sanmar.com. Only call it when he asks to add to the SanMar cart. Set dryRun to rehearse without adding.",
     inputSchema: {
       type: "object",
       properties: {
         items: {
           type: "array",
-          items: { type: "object", properties: { style: { type: "string" }, color: { type: "string" }, size: { type: "string" }, qty: { type: "number" } }, required: ["style", "color", "size", "qty"] },
+          items: { type: "object", properties: { style: { type: "string" }, color: { type: "string" }, size: { type: "string" }, qty: { type: "number" }, warehouse: { type: "string", description: "Optional: ship this line from this SanMar warehouse instead of the automatic pick." } }, required: ["style", "color", "size", "qty"] },
         },
         dryRun: { type: "boolean" },
       },
