@@ -30,6 +30,11 @@ export const isNameFont = (k: unknown): k is NameFont => typeof k === "string" &
 export const fontLabel = (k: string) => (isNameFont(k) ? NAME_FONTS[k].label : "Script");
 
 export const DONATION_PRESETS = [5, 15, 25, 50];
+
+/** Most tumblers that can be given out. After that the page only takes donations. */
+export const TUMBLER_LIMIT = 27;
+export const SOLD_OUT_MESSAGE =
+  "Thank you for being a part of David's celebration, but unfortunately we are out of cups. You can still support David by donating. Thank you!";
 export const NAME_MAX = 14;
 
 /** The name engraved on the back of the guest's tumbler. */
@@ -62,4 +67,6 @@ export type DavidSignup = {
   /** Font for the name on the back (older sign-ups: Script). */
   font?: NameFont;
   donation: { method: DonationMethod; amount: number; wallet?: "apple_pay"; squarePaymentId?: string; demo?: boolean };
+  /** Which of the TUMBLER_LIMIT cups this sign-up holds (sign-ups from before the limit have none). */
+  slot?: number;
 };
