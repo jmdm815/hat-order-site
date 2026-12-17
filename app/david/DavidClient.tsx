@@ -333,7 +333,7 @@ export default function DavidClient() {
 
               <div className={s.give}>
                 <h3 className={s.h3}>Give a gift for David</h3>
-                <p className={s.small}>{giveOnly ? "" : "Optional. The tumbler is free either way. "}Every gift is in honor of David&apos;s graduation.</p>
+                <p className={s.small}>{giveOnly ? "" : "Optional. The tumbler is free either way. "}All donations will go to David.</p>
                 <div className={s.chips}>
                   {!giveOnly && <button type="button" aria-pressed={preset === 0} onClick={() => setPreset(0)}>No thanks</button>}
                   {DONATION_PRESETS.map((n) => <button type="button" key={n} aria-pressed={preset === n} onClick={() => setPreset(n)}>{money(n)}</button>)}

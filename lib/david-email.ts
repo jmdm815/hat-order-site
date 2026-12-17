@@ -39,9 +39,10 @@ export function guestEmail(s: DavidSignup): { subject: string; html: string; tex
       <table style="border-collapse:collapse;font-size:14px;">${table(rows)}</table>
       ${check ? `<p style="margin:14px 0 0;padding:12px;background:#fdeee6;border-radius:8px;font-size:14px;">${esc(check)}</p>` : ""}
       ${zelle ? `<p style="margin:16px 0 0;padding:12px;background:#fff4d6;border-radius:8px;font-size:14px;">${esc(zelle)}</p>` : ""}
+      ${s.donation.method !== "none" ? `<p style="margin:12px 0 0;font-size:14px;">Thank you for your gift. All donations will go to ${esc(DAVID.first)}.</p>` : ""}
       <p style="margin:20px 0 0;font-size:12px;color:#999;">Tumblers sponsored by JM Digital Media — buyjmmedia.com</p>
     </div>`,
-    text: [`Thanks, ${s.name}!`, intro, "", ...rows.map(([k, v]) => `${k}: ${v}`), "", check, zelle, "", "Tumblers sponsored by JM Digital Media — buyjmmedia.com"]
+    text: [`Thanks, ${s.name}!`, intro, "", ...rows.map(([k, v]) => `${k}: ${v}`), "", check, zelle, s.donation.method !== "none" ? `All donations will go to ${DAVID.first}.` : "", "", "Tumblers sponsored by JM Digital Media — buyjmmedia.com"]
       .filter((l, i, a) => l !== "" || a[i - 1] !== "")
       .join("\n"),
   };
