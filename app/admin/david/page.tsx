@@ -2,6 +2,7 @@ import { isAdminAuthed } from "@/lib/admin-auth";
 import AdminLoginScreen from "@/components/AdminLoginScreen";
 import AdminShell, { AdminPageHeader } from "@/components/AdminShell";
 import { listSignups } from "@/lib/david-store";
+import { fontLabel } from "@/lib/david";
 
 export const metadata = { title: "David graduation tumblers · JM Digital Media" };
 export const dynamic = "force-dynamic";
@@ -63,12 +64,13 @@ export default async function Page() {
         <div className="overflow-x-auto rounded-xl border border-admin-ink/10 bg-white">
           <table className="w-full min-w-[720px] text-sm">
             <thead className="bg-admin-bg text-left text-xs text-admin-ink/60">
-              <tr><th className="px-3 py-2">Name on back</th><th className="px-3 py-2">Name / email</th><th className="px-3 py-2">Donation</th><th className="px-3 py-2">Signed up</th></tr>
+              <tr><th className="px-3 py-2">Name on back</th><th className="px-3 py-2">Font</th><th className="px-3 py-2">Name / email</th><th className="px-3 py-2">Donation</th><th className="px-3 py-2">Signed up</th></tr>
             </thead>
             <tbody>
               {rows.map((r) => (
                 <tr key={r.id} className="border-t border-admin-ink/10 align-top">
                   <td className="px-3 py-2 font-extrabold">{r.engrave}</td>
+                  <td className="px-3 py-2">{fontLabel(r.font ?? "script")}</td>
                   <td className="px-3 py-2">{r.name}<div className="text-xs text-admin-ink/60">{r.email}</div></td>
                   <td className="px-3 py-2 whitespace-nowrap">{how(r.donation)}</td>
                   <td className="px-3 py-2 whitespace-nowrap">{fmt(r.createdAt)}</td>

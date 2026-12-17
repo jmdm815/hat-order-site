@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import s from "./david.module.css";
-import { DAVID, DONATION_PRESETS, NAME_MAX, cleanEngrave, engraveProblem, isEmail, type DonationMethod } from "@/lib/david";
+import { DAVID, DONATION_PRESETS, NAME_FONTS, NAME_MAX, cleanEngrave, engraveProblem, isEmail, type DonationMethod, type NameFont } from "@/lib/david";
 
 type SquareCard = { attach: (el: HTMLElement) => Promise<void>; tokenize: () => Promise<{ status: string; token?: string; errors?: { message: string }[] }>; destroy?: () => Promise<void> };
 type PayRequest = { update: (f: { total: { amount: string; label: string } }) => boolean };
@@ -142,9 +142,10 @@ function Countdown({ now }: { now: number | null }) {
 const STEEL = "#dfe3e6";
 
 /** The 20 oz tumbler (drawn in ChatGPT from the real cup), front and back, with the engraving in steel. */
-function Tumblers({ engrave }: { engrave: string }) {
+function Tumblers({ engrave, font }: { engrave: string; font: NameFont }) {
   const name = engrave.trim() || "Your name";
-  const nameSize = Math.min(70, 290 / Math.max(4, name.length * 0.5));
+  const f = NAME_FONTS[font];
+  const nameSize = Math.min(70, 290 / Math.max(4, name.length * 0.5)) * f.scale;
   return (
     <svg viewBox="0 0 1240 940" role="img" aria-label={`Engraved 20 oz tumbler: front with the Cizik School of Nursing logo and Congratulations ${DAVID.grad}; back with ${name}`}>
       <rect width="1240" height="940" fill="#fff" />
@@ -156,7 +157,7 @@ function Tumblers({ engrave }: { engrave: string }) {
       <text x="300" y="530" textAnchor="middle" fontFamily="Graduate, serif" fontSize="27" fill={STEEL}>DAVID CASTRO, RN</text>
       <text x="300" y="572" textAnchor="middle" fontFamily="Nunito, sans-serif" fontWeight="700" fontSize="19" letterSpacing="4" fill={STEEL}>CLASS OF 2026</text>
       {/* Back */}
-      <text x="940" y="500" textAnchor="middle" fontFamily='"Dancing Script", cursive' fontWeight="700" fontSize={nameSize} fill={STEEL} opacity={engrave.trim() ? 1 : 0.55}>{name}</text>
+      <text x="940" y="500" textAnchor="middle" fontFamily={f.family} fontWeight={f.weight} fontSize={nameSize} fill={STEEL} opacity={engrave.trim() ? 1 : 0.55}>{name}</text>
       <text y="925" textAnchor="middle" fontFamily="Nunito, sans-serif" fontWeight="800" fontSize="22" letterSpacing="3" fill="#5a6b7a">
         <tspan x="300">FRONT</tspan><tspan x="940">BACK</tspan>
       </text>
@@ -171,6 +172,7 @@ export default function DavidClient() {
   const [email, setEmail] = useState("");
   const [engrave, setEngrave] = useState("");
   const [touched, setTouched] = useState(false);
+  const [font, setFont] = useState<NameFont>("script");
   const [giveOnly, setGiveOnly] = useState(false);
   const [preset, setPreset] = useState<number | "custom" | 0>(0);
   const [custom, setCustom] = useState("");
@@ -188,7 +190,7 @@ export default function DavidClient() {
   const blocked = !giveOnly && Boolean(engraveBad);
   const amount = preset === "custom" ? Math.round(Number(custom) * 100) / 100 || 0 : preset;
   const donating = amount > 0;
-  const preview = useMemo(() => <div className={s.stage}><Tumblers engrave={giveOnly ? DAVID.first : engraveText} /></div>, [engraveText, giveOnly]);
+  const preview = useMemo(() => <div className={s.stage}><Tumblers engrave={giveOnly ? DAVID.first : engraveText} font={giveOnly ? "script" : font} /></div>, [engraveText, giveOnly, font]);
 
   function check(): string {
     if (!name.trim()) return "Add your name.";
@@ -208,7 +210,7 @@ export default function DavidClient() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           kind: giveOnly ? "donation" : "tumbler",
-          name, email, engrave: engraveText,
+          name, email, engrave: engraveText, font,
           donationMethod: donating ? method : "none", donationAmount: donating ? amount : 0, sourceId, wallet,
         }),
       });
@@ -318,6 +320,14 @@ export default function DavidClient() {
                   <label className={s.lab} htmlFor="dv-engrave">Name on the back of your tumbler</label>
                   <input id="dv-engrave" className={s.input} value={touched ? engrave : engraveText} maxLength={NAME_MAX} onChange={(e) => { setTouched(true); setEngrave(e.target.value); setError(""); }} placeholder="Your first name" autoComplete="off" />
                   {blocked ? <p className={s.err}>{engraveBad}</p> : <p className={s.hint}>Up to {NAME_MAX} letters. The front has the Cizik School of Nursing logo and &ldquo;Congratulations {DAVID.grad}, {DAVID.classOf}&rdquo;.</p>}
+                  <span className={s.lab}>Font for your name</span>
+                  <div className={s.chips} role="group" aria-label="Font for your name">
+                    {(Object.keys(NAME_FONTS) as NameFont[]).map((k) => (
+                      <button type="button" key={k} aria-pressed={font === k} onClick={() => setFont(k)} style={{ fontFamily: NAME_FONTS[k].family, fontWeight: NAME_FONTS[k].weight, fontSize: k === "block" || k === "modern" ? 14 : 18 }}>
+                        {NAME_FONTS[k].label}
+                      </button>
+                    ))}
+                  </div>
                 </>
               )}
 

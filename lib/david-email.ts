@@ -1,5 +1,5 @@
 import { Resend } from "resend";
-import { DAVID, type DavidSignup } from "./david";
+import { DAVID, fontLabel, type DavidSignup } from "./david";
 
 // Confirmation email to the guest + a heads-up to the shop for each /david sign-up.
 // Same Resend setup as the Sydney page. Never throws: a failed email never undoes a sign-up.
@@ -9,7 +9,7 @@ const esc = (s: string) =>
 const money = (n: number) => `$${n.toFixed(2)}`;
 
 function lines(s: DavidSignup): [string, string][] {
-  const rows: [string, string][] = s.kind === "donation" ? [] : [["Gift", `${DAVID.gift}`], ["Name on the back", s.engrave]];
+  const rows: [string, string][] = s.kind === "donation" ? [] : [["Gift", `${DAVID.gift}`], ["Name on the back", s.engrave], ["Font", fontLabel(s.font ?? "script")]];
   if (s.donation.method === "card") rows.push(["Donation", `${money(s.donation.amount)} (${s.donation.wallet === "apple_pay" ? "Apple Pay" : "card"}, paid)`]);
   if (s.donation.method === "zelle") rows.push(["Donation", `${money(s.donation.amount)} by Zelle`]);
   return rows;

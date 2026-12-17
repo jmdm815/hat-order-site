@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { getSquareClient, getSquareLocationId, isSquareConfigured } from "@/lib/square-client";
-import { DAVID, cleanEngrave, engraveProblem, isEmail, type DavidSignup, type DonationMethod } from "@/lib/david";
+import { DAVID, cleanEngrave, engraveProblem, isEmail, isNameFont, type DavidSignup, type DonationMethod } from "@/lib/david";
 import { claimEmail, releaseEmail, saveSignup } from "@/lib/david-store";
 import { sendDavidEmails } from "@/lib/david-email";
 
@@ -21,6 +21,7 @@ export async function POST(request: Request) {
   const name = String(b.name ?? "").trim().slice(0, 60);
   const email = String(b.email ?? "").trim().toLowerCase().slice(0, 120);
   const engrave = cleanEngrave(String(b.engrave ?? ""));
+  const font = isNameFont(b.font) ? b.font : "script";
   const method = String(b.donationMethod ?? "none") as DonationMethod;
   const amount = Math.round(Number(b.donationAmount ?? 0) * 100) / 100;
   const sourceId = typeof b.sourceId === "string" ? b.sourceId : "";
@@ -55,6 +56,7 @@ export async function POST(request: Request) {
     email,
     kind: donationOnly ? "donation" : "tumbler",
     engrave: donationOnly ? "" : engrave,
+    ...(donationOnly ? {} : { font }),
     donation: { method, amount: method === "none" ? 0 : amount, ...(method === "card" && b.wallet === "apple_pay" ? { wallet: "apple_pay" as const } : {}) },
   };
 

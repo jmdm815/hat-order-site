@@ -16,6 +16,19 @@ export const DAVID = {
   deadlineLabel: "Friday, December 18 at 5 pm",
 };
 
+// Font choices for the name on the back (Google Fonts; the page loads them all).
+export const NAME_FONTS = {
+  script: { label: "Script", family: '"Dancing Script", cursive', weight: 700, scale: 1 },
+  elegant: { label: "Elegant", family: '"Great Vibes", cursive', weight: 400, scale: 1.12 },
+  playful: { label: "Playful", family: "Pacifico, cursive", weight: 400, scale: 0.86 },
+  classic: { label: "Classic", family: '"Playfair Display", serif', weight: 700, scale: 0.86 },
+  block: { label: "Block", family: "Graduate, serif", weight: 400, scale: 0.62 },
+  modern: { label: "Modern", family: "Montserrat, sans-serif", weight: 800, scale: 0.68 },
+} as const;
+export type NameFont = keyof typeof NAME_FONTS;
+export const isNameFont = (k: unknown): k is NameFont => typeof k === "string" && k in NAME_FONTS;
+export const fontLabel = (k: string) => (isNameFont(k) ? NAME_FONTS[k].label : "Script");
+
 export const DONATION_PRESETS = [5, 15, 25, 50];
 export const NAME_MAX = 14;
 
@@ -46,5 +59,7 @@ export type DavidSignup = {
   kind: "tumbler" | "donation";
   /** Name engraved on the back of the tumbler ("" for donations only). */
   engrave: string;
+  /** Font for the name on the back (older sign-ups: Script). */
+  font?: NameFont;
   donation: { method: DonationMethod; amount: number; wallet?: "apple_pay"; squarePaymentId?: string; demo?: boolean };
 };
