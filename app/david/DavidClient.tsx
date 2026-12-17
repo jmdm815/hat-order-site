@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import s from "./david.module.css";
-import { DAVID, DONATION_PRESETS, NAME_FONTS, NAME_MAX, cleanEngrave, engraveProblem, isEmail, type DonationMethod, type NameFont } from "@/lib/david";
+import { DAVID, DONATION_PRESETS, NAME_FONTS, NAME_MAX, cleanEngrave, engraveProblem, isEmail, type DonationMethod, type NameFont, SOLD_OUT_MESSAGE } from "@/lib/david";
 
 type SquareCard = { attach: (el: HTMLElement) => Promise<void>; tokenize: () => Promise<{ status: string; token?: string; errors?: { message: string }[] }>; destroy?: () => Promise<void> };
 type PayRequest = { update: (f: { total: { amount: string; label: string } }) => boolean };
@@ -180,9 +180,23 @@ export default function DavidClient() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [done, setDone] = useState<null | { engrave: string; amount: number; method: DonationMethod; giveOnly: boolean }>(null);
+  const [soldOut, setSoldOut] = useState(false);
   const cardRef = useRef<SquareCard | null>(null);
   const appleRef = useRef<SquareCard | null>(null);
   const [appleReady, setAppleReady] = useState(false);
+
+  // Out of cups: only donations from here on.
+  function markSoldOut() {
+    setSoldOut(true);
+    setGiveOnly(true);
+    setPreset((p) => (p === 0 ? 25 : p));
+  }
+  useEffect(() => {
+    fetch("/api/david/status", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((d: { soldOut?: boolean }) => { if (d.soldOut) markSoldOut(); })
+      .catch(() => {});
+  }, []);
 
   // The name on the back starts as the guest's first name until they type their own.
   const engraveText = cleanEngrave(touched ? engrave : name.trim().split(" ")[0] ?? "");
@@ -215,6 +229,11 @@ export default function DavidClient() {
         }),
       });
       const data = await res.json().catch(() => ({}));
+      if (data.soldOut) {
+        markSoldOut();
+        setBusy(false);
+        return;
+      }
       if (!res.ok) throw new Error(data.error ?? "Something went wrong. Try again.");
       setDone({ engrave: engraveText, amount: donating ? amount : 0, method: donating ? method : "none", giveOnly });
       window.scrollTo({ top: 0, behavior: "smooth" });
@@ -266,7 +285,7 @@ export default function DavidClient() {
         <header className={s.head}>
           <div>
             <h1 className={s.h1}>Celebrating <span className={s.kid}>{DAVID.grad}</span></h1>
-            <p className={s.sub}>David graduated from the {DAVID.school}. Sign up for a free engraved {DAVID.gift} to pick up at his celebration on {DAVID.celebration}.</p>
+            <p className={s.sub}>{soldOut ? <>David graduated from the {DAVID.school}. His celebration is on {DAVID.celebration}.</> : <>David graduated from the {DAVID.school}. Sign up for a free engraved {DAVID.gift} to pick up at his celebration on {DAVID.celebration}.</>}</p>
           </div>
           <Sponsor />
         </header>
@@ -298,10 +317,14 @@ export default function DavidClient() {
           <form className={s.grid} onSubmit={submit} noValidate>
             {preview}
             <div className={s.card}>
-              <div className={s.chips} role="group" aria-label="What would you like to do?">
-                <button type="button" aria-pressed={!giveOnly} onClick={() => { setGiveOnly(false); setError(""); }}>Get a free tumbler</button>
-                <button type="button" aria-pressed={giveOnly} onClick={() => { setGiveOnly(true); setError(""); if (preset === 0) setPreset(25); }}>Just donate</button>
-              </div>
+              {soldOut ? (
+                <p className={s.soldOut} role="status">{SOLD_OUT_MESSAGE}</p>
+              ) : (
+                <div className={s.chips} role="group" aria-label="What would you like to do?">
+                  <button type="button" aria-pressed={!giveOnly} onClick={() => { setGiveOnly(false); setError(""); }}>Get a free tumbler</button>
+                  <button type="button" aria-pressed={giveOnly} onClick={() => { setGiveOnly(true); setError(""); if (preset === 0) setPreset(25); }}>Just donate</button>
+                </div>
+              )}
 
               <div className={s.two} style={{ marginTop: 8 }}>
                 <div>

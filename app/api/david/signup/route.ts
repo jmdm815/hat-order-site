@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { getSquareClient, getSquareLocationId, isSquareConfigured } from "@/lib/square-client";
-import { DAVID, cleanEngrave, engraveProblem, isEmail, isNameFont, type DavidSignup, type DonationMethod } from "@/lib/david";
-import { claimEmail, releaseEmail, saveSignup } from "@/lib/david-store";
+import { DAVID, SOLD_OUT_MESSAGE, TUMBLER_LIMIT, cleanEngrave, engraveProblem, isEmail, isNameFont, type DavidSignup, type DonationMethod } from "@/lib/david";
+import { claimEmail, claimTumbler, releaseEmail, releaseTumbler, saveSignup } from "@/lib/david-store";
 import { sendDavidEmails } from "@/lib/david-email";
 
 export const dynamic = "force-dynamic";
@@ -45,8 +45,20 @@ export async function POST(request: Request) {
   if (!donationOnly && !(await claimEmail(email, id))) {
     return bad("This email already signed up for a tumbler. Check your inbox for the confirmation.", 409);
   }
+  // Cup limit: no cup left means no tumbler (donations still work).
+  let slot = 0;
+  if (!donationOnly) {
+    slot = await claimTumbler(id, TUMBLER_LIMIT);
+    if (!slot) {
+      await releaseEmail(email);
+      return NextResponse.json({ error: SOLD_OUT_MESSAGE, soldOut: true }, { status: 409 });
+    }
+  }
   const undo = async () => {
-    if (!donationOnly) await releaseEmail(email);
+    if (!donationOnly) {
+      await releaseEmail(email);
+      await releaseTumbler(slot);
+    }
   };
 
   const signup: DavidSignup = {
@@ -56,7 +68,7 @@ export async function POST(request: Request) {
     email,
     kind: donationOnly ? "donation" : "tumbler",
     engrave: donationOnly ? "" : engrave,
-    ...(donationOnly ? {} : { font }),
+    ...(donationOnly ? {} : { font, slot }),
     donation: { method, amount: method === "none" ? 0 : amount, ...(method === "card" && b.wallet === "apple_pay" ? { wallet: "apple_pay" as const } : {}) },
   };
 

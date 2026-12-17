@@ -53,3 +53,14 @@
 .req { color:var(--berry); font-weight:800; }
 .stage { background:linear-gradient(180deg,#fff, #f3f6f9); }
 .cap { display:block; text-align:center; font-weight:800; color:var(--soft); font-size:13px; letter-spacing:.08em; text-transform:uppercase; }
+
+.soldOut {
+  margin: 0 0 14px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: #fff4ee;
+  border: 1px solid #f0c9b4;
+  color: #6b2a12;
+  font-weight: 700;
+  line-height: 1.45;
+}

@@ -65,6 +65,42 @@ async function release(pathname: string): Promise<void> {
   }
 }
 
+// Cup limit: each tumbler sign-up claims a numbered "slot" blob (1..limit) with allowOverwrite: false,
+// so the limit holds even when people submit at the same moment. Sign-ups saved before the limit
+// existed have no slot; they count first, and new ones take the slots after them.
+const slotKey = (n: number) => `${PREFIX}slots/${n}.json`;
+
+async function countPrefix(prefix: string): Promise<number> {
+  if (!persistent()) return [...mem.keys()].filter((k) => k.startsWith(prefix)).length;
+  let n = 0;
+  let cursor: string | undefined;
+  do {
+    const page = await list({ prefix, cursor, limit: 1000 });
+    n += page.blobs.length;
+    cursor = page.hasMore ? page.cursor : undefined;
+  } while (cursor);
+  return n;
+}
+
+async function legacyTumblers(): Promise<number> {
+  return (await listSignups()).filter((s) => s.kind === "tumbler" && !s.slot).length;
+}
+
+/** Claims the next free cup. Returns its number, or 0 when all cups are taken. */
+export async function claimTumbler(id: string, limit: number): Promise<number> {
+  for (let n = (await legacyTumblers()) + 1; n <= limit; n++) {
+    if (await claim(slotKey(n), { id })) return n;
+  }
+  return 0;
+}
+export const releaseTumbler = (n: number) => release(slotKey(n));
+
+/** Cups still available. */
+export async function tumblersLeft(limit: number): Promise<number> {
+  const [legacy, slots] = await Promise.all([legacyTumblers(), countPrefix(`${PREFIX}slots/`)]);
+  return Math.max(0, limit - legacy - slots);
+}
+
 export const claimEmail = (email: string, id: string) => claim(emailKey(email), { id });
 export const releaseEmail = (email: string) => release(emailKey(email));
 
