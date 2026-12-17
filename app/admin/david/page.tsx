@@ -27,7 +27,7 @@ export default async function Page() {
       <AdminPageHeader
         title="David graduation tumblers"
         description={<>Sign-ups from the public page <a className="underline" href="/david" target="_blank" rel="noopener">/david</a>. Card donations go to Square; Zelle donations are pledges to check.</>}
-        actions={<a href="/api/david/export" className="rounded-lg bg-admin-ink px-3 py-1.5 text-sm font-bold text-white">Download CSV</a>}
+        actions={<div className="flex gap-2"><a href="/admin/david/donors" className="rounded-lg border border-admin-ink/20 px-3 py-1.5 text-sm font-bold">Donor list for David</a><a href="/api/david/export" className="rounded-lg bg-admin-ink px-3 py-1.5 text-sm font-bold text-white">Download CSV</a></div>}
       />
       <div className="mb-4 grid gap-3 sm:grid-cols-3">
         {[["Tumblers", String(rows.length)], ["Card donations (paid)", money(card)], ["Zelle pledges", money(zelle)]].map(([k, v]) => (
