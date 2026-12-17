@@ -3,7 +3,7 @@
 import { roleProblem } from "./sydney";
 
 export const DAVID = {
-  grad: "David Castro, RN",
+  grad: "David Castro, BSN, RN",
   first: "David",
   school: "UTHealth Houston Cizik School of Nursing",
   classOf: "Class of 2026",

@@ -154,7 +154,7 @@ function Tumblers({ engrave, font }: { engrave: string; font: NameFont }) {
       {/* Front */}
       <image href="/david/cizik-engraved.svg" x="160" y="320" width="280" height="67" />
       <text x="300" y="472" textAnchor="middle" fontFamily='"Dancing Script", cursive' fontWeight="700" fontSize="52" fill={STEEL}>Congratulations</text>
-      <text x="300" y="530" textAnchor="middle" fontFamily="Graduate, serif" fontSize="27" fill={STEEL}>DAVID CASTRO, RN</text>
+      <text x="300" y="530" textAnchor="middle" fontFamily="Graduate, serif" fontSize="22" fill={STEEL}>DAVID CASTRO, BSN, RN</text>
       <text x="300" y="572" textAnchor="middle" fontFamily="Nunito, sans-serif" fontWeight="700" fontSize="19" letterSpacing="4" fill={STEEL}>CLASS OF 2026</text>
       {/* Back */}
       <text x="940" y="500" textAnchor="middle" fontFamily={f.family} fontWeight={f.weight} fontSize={nameSize} fill={STEEL} opacity={engrave.trim() ? 1 : 0.55}>{name}</text>
