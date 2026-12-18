@@ -1,5 +1,6 @@
 "use client";
 
+import { PARTNER_CUSTOMER_IDS } from "@/lib/partner-orders";
 import { itemPhotoUrl } from "@/lib/item-photo";
 import PitbullHatPicker from "./PitbullHatPicker";
 import { useEffect, useRef, useState } from "react";
@@ -623,6 +624,9 @@ export default function AdminQuoteBuilder({
   const [hidePaymentLink, setHidePaymentLink] = useState<boolean>(() => initialRecord?.input.hidePaymentLink ?? false);
   // Quotes: pay link off unless this is ticked (QuoteInput.showPaymentLink).
   const [showPaymentLink, setShowPaymentLink] = useState<boolean>(() => initialRecord?.input.showPaymentLink ?? false);
+  // Partner's-customer record (QuoteInput.partnerCustomer) — only offered
+  // when the customer is a white-label partner.
+  const [partnerCustomer, setPartnerCustomer] = useState<boolean>(() => initialRecord?.input.partnerCustomer ?? false);
   const [notes, setNotes] = useState(() => initialRecord?.input.notes ?? "");
   const [customerNotes, setCustomerNotes] = useState(() => initialRecord?.input.customerNotes ?? "");
   // Payment terms — 100 means "pay in full" (the common case); anything
@@ -2198,6 +2202,7 @@ export default function AdminQuoteBuilder({
       termsBlank: netTermsDays === -1 || undefined,
       hidePaymentLink: hidePaymentLink || undefined,
       showPaymentLink: showPaymentLink || undefined,
+      partnerCustomer: (partnerCustomer && PARTNER_CUSTOMER_IDS.has(customerId)) || undefined,
       notes: notes || undefined,
       customerNotes: customerNotes || undefined,
       depositPercent: depositPercent < 100 ? depositPercent : undefined,
@@ -3008,6 +3013,12 @@ export default function AdminQuoteBuilder({
             <label className="text-xs text-admin-ink/80 flex items-center gap-2 mt-5">
               <input type="checkbox" checked={showPaymentLink} onChange={(e) => setShowPaymentLink(e.target.checked)} />
               Show payment link on quote
+            </label>
+          )}
+          {PARTNER_CUSTOMER_IDS.has(customerId) && (
+            <label className="text-xs text-admin-ink/80 flex items-center gap-2 mt-5" title="Priced at your retail for the partner's own customer. Shows on the partner site so they can add their markup.">
+              <input type="checkbox" checked={partnerCustomer} onChange={(e) => setPartnerCustomer(e.target.checked)} />
+              For partner&apos;s customer
             </label>
           )}
         </div>

@@ -24,6 +24,7 @@ import type { QuoteRecord } from "@/lib/quotes-store";
 import type { ComputedQuote, QuoteInput, QuoteLineInput, QuoteLineResult, QuoteSizeInput } from "@/lib/quote";
 import type { Customer, DecorationOption, PaymentTermOption, TaxRateOption } from "@/lib/types";
 import type { ManualQuoteProduct } from "@/app/api/admin/quote/manual-product/route";
+import { PARTNER_CUSTOMER_IDS } from "@/lib/partner-orders";
 import type { ManualQuoteSearchResult } from "@/app/api/admin/quote/search-products/route";
 
 type Catalog = "sanmar" | "ss" | "custom";
@@ -74,6 +75,8 @@ type Details = {
   taxRatePercent: number;
   // "Add payment link" tick box: the Pay online button + QR on the PDF and email.
   paymentLink: boolean;
+  // "For partner's customer" (QuoteInput.partnerCustomer) — partners only.
+  partnerCustomer: boolean;
 };
 
 // Whether a record's PDF/email carries the pay link: a quote only when
@@ -422,6 +425,7 @@ export default function QuoteFlow({
       ...(record?.status === "invoice"
         ? { hidePaymentLink: d.paymentLink ? undefined : true }
         : { showPaymentLink: d.paymentLink ? true : undefined }),
+      partnerCustomer: (d.partnerCustomer && !!d.customer.id && PARTNER_CUSTOMER_IDS.has(d.customer.id)) || undefined,
     };
     if (record) {
       const saved = await saveInput({ ...record.input, ...fields });
@@ -804,6 +808,8 @@ function DetailsModal({
   const [taxRatePercent, setTaxRatePercent] = useState<number | null>(input ? input.taxRatePercent ?? 0 : null);
   const isInvoice = record ? record.status === "invoice" : createAs === "invoice";
   const [paymentLink, setPaymentLink] = useState(() => hasPaymentLink(isInvoice, input));
+  const [partnerCustomer, setPartnerCustomer] = useState(() => input?.partnerCustomer ?? false);
+  const isPartner = !!customer?.id && PARTNER_CUSTOMER_IDS.has(customer.id);
   const [err, setErr] = useState<string | null>(null);
   const [adding, setAdding] = useState<{ name: string; contactName: string; email: string; phone: string } | null>(null);
   const [addBusy, setAddBusy] = useState(false);
@@ -868,7 +874,7 @@ function DetailsModal({
       return;
     }
     setErr(null);
-    const problem = await onSave({ customer, quoteDate, dueDate, depositPercent, taxRatePercent, paymentLink });
+    const problem = await onSave({ customer, quoteDate, dueDate, depositPercent, taxRatePercent, paymentLink, partnerCustomer });
     if (problem) setErr(problem);
   }
 
@@ -1013,6 +1019,28 @@ function DetailsModal({
                 </span>
               </label>
             </div>
+            {isPartner && (
+              <div className="sm:col-span-2">
+                <label className="flex items-start gap-2 text-sm text-admin-ink cursor-pointer">
+                  <input
+                    id="qf-partner-customer"
+                    type="checkbox"
+                    className="mt-0.5 h-4 w-4"
+                    checked={partnerCustomer}
+                    onChange={(e) => {
+                      setPartnerCustomer(e.target.checked);
+                      if (e.target.checked) setPaymentLink(false);
+                    }}
+                  />
+                  <span>
+                    For partner&apos;s customer
+                    <span className="block text-xs text-admin-ink/70">
+                      Priced at your retail for their customer. It shows on the partner site so they can add their markup. Leave off when you&apos;re billing the partner.
+                    </span>
+                  </span>
+                </label>
+              </div>
+            )}
             {err && <p role="alert" className="sm:col-span-2 text-sm text-red-700">{err}</p>}
             <div className="sm:col-span-2 flex justify-end gap-2 mt-1">
               <button className={ghostBtn} onClick={onClose}>Cancel</button>

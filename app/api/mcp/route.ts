@@ -277,6 +277,8 @@ const QUOTE_INPUT_DOC = `Quote input object (same as the admin Quote Builder):
   taxRatePercent?: number (8.25 is Rosenberg, TX; 0 for resale/exempt),
   depositPercent?: 1-100, militaryDiscount?: boolean, netTermsDays?: number,
   showPaymentLink?: true  (put the "Pay online" button + QR on a QUOTE's PDF and email; invoices always have it),
+  hidePaymentLink?: true  (leave the "Pay online" button + QR off an INVOICE's PDF and email),
+  partnerCustomer?: true  (a white-label partner's own customer's quote/invoice at normal retail — e.g. Macarena / Amazing T-Shirts making it for her client. Shows on the partner site for their markup. Leave unset when billing the partner directly),
   customerNotes?: string (printed on the PDF), notes?: string (internal only, never on customer PDFs),
   dueDate?: "YYYY-MM-DD"
 }

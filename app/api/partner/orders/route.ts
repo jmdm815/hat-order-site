@@ -1,18 +1,19 @@
 import { NextResponse } from "next/server";
 import { isPartnerAuthed } from "@/lib/partner-auth";
 import { getQuotes } from "@/lib/quotes-store";
-import { PARTNER_CUSTOMER_IDS, PARTNER_ORDER_MAX_AGE_DAYS } from "@/lib/partner-orders";
+import { PARTNER_CUSTOMER_IDS, PARTNER_DECORATION_DISCOUNT_PERCENT, PARTNER_ORDER_MAX_AGE_DAYS } from "@/lib/partner-orders";
 
 export const maxDuration = 30;
 
 const money = (n: number) => Math.round(n * 100) / 100;
 
-// GET /api/partner/orders — the partner's own recent quotes/invoices from JM
-// Media (customer = the partner, see lib/partner-orders.ts), with the prices
-// JM charged the partner on them, so the partner can add their own markup on
-// top for their customer. Returns only what is printed on the partner's own
-// invoice: items, sizes, per-size unit prices, setup charges and fees. Never
-// garment cost, JM's markup, internal notes or other customers' data.
+// GET /api/partner/orders — quotes/invoices JM Media made for the partner's
+// own customers (customer = the partner, marked "for partner's customer"; see
+// lib/partner-orders.ts). Each size carries the retail unitPrice printed on it
+// and the partner's cost (retail less their commission on the decoration), so
+// the partner can add their markup. Records that bill the partner directly
+// are left out. Never garment cost, JM's markup, internal notes or other
+// customers' data.
 //
 // Each line also keeps the older re-price fields (catalogSource, styleNumber,
 // colorName, locations) so an older partner build that re-prices live still
@@ -23,11 +24,14 @@ export async function GET() {
     const cutoff = Date.now() - PARTNER_ORDER_MAX_AGE_DAYS * 86_400_000;
     const all = await getQuotes();
     const orders = all
-      .filter((r) => !r.potential && !r.archivedAt && r.input.customerId && PARTNER_CUSTOMER_IDS.has(r.input.customerId))
+      .filter(
+        (r) => !r.potential && !r.archivedAt && r.input.partnerCustomer === true && r.input.customerId && PARTNER_CUSTOMER_IDS.has(r.input.customerId),
+      )
       .filter((r) => new Date(r.createdAt).getTime() >= cutoff)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       .slice(0, 30)
       .map((r) => {
+        const off = (PARTNER_DECORATION_DISCOUNT_PERCENT[r.input.customerId ?? ""] ?? 0) / 100;
         const lines = r.input.lines
           .map((l, i) => {
             const c = r.computed.lines[i];
@@ -37,7 +41,12 @@ export async function GET() {
             const loc = l.decorationId === "digital-print" ? Number(/^loc(\d)$/.exec(l.priceColumnId ?? "loc1")?.[1] ?? 1) : 0;
             const sizes = c.sizes
               .filter((s) => s.quantity > 0)
-              .map((s) => ({ size: s.size, quantity: s.quantity, unitPrice: money(s.unitPrice) }));
+              .map((s) => ({
+                size: s.size,
+                quantity: s.quantity,
+                unitPrice: money(s.unitPrice),
+                cost: money(Math.max(0, s.unitPrice - (s.decorationUnitPrice ?? 0) * off)),
+              }));
             if (!sizes.length) return null;
             const title = c.customerSupplied
               ? c.itemDescription || "Customer-supplied item"
@@ -78,7 +87,7 @@ export async function GET() {
           lines,
           extras,
           discount: money(r.computed.discountAmount ?? 0),
-          // What JM charged the partner before tax (after any discount).
+          // Retail before tax (after any discount), as printed on the record.
           subtotal: money((r.computed.subtotalBeforeTax ?? 0) - (r.computed.discountAmount ?? 0)),
         };
       })

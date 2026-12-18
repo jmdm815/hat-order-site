@@ -182,6 +182,11 @@ export type QuoteInput = {
   // by default; set this to show it. Invoices ignore it (they show the
   // link while unpaid unless hidePaymentLink is set).
   showPaymentLink?: boolean;
+  // Made for a white-label partner's own customer (lib/partner-orders.ts),
+  // priced at JM's normal retail. Only these are sent to the partner site,
+  // where the partner can add their markup; invoices that bill the partner
+  // directly leave this unset and stay off the partner site.
+  partnerCustomer?: boolean;
   // Internal notes: internal PDF + work order only, never on customer
   // quotes/invoices (email drafts put their review notes here).
   notes?: string;
@@ -383,6 +388,7 @@ export function isValidQuoteInput(body: unknown): body is QuoteInput {
     }
   }
   if (b.militaryDiscount !== undefined && typeof b.militaryDiscount !== "boolean") return false;
+  if (b.partnerCustomer !== undefined && typeof b.partnerCustomer !== "boolean") return false;
   if (b.taxRatePercent !== undefined) {
     if (typeof b.taxRatePercent !== "number" || b.taxRatePercent < 0 || b.taxRatePercent > 100) {
       return false;
