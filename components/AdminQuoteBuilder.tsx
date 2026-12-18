@@ -973,6 +973,61 @@ export default function AdminQuoteBuilder({
     setCustomerSuggestionsOpen(false);
   }
 
+  // ShopVox-style "add new customer": a name typed into the customer fields
+  // that matches no saved customer gets a prompt to save it to the customer
+  // list and link this quote/invoice to it.
+  const [addCustomerBusy, setAddCustomerBusy] = useState(false);
+  const [addCustomerError, setAddCustomerError] = useState<string | null>(null);
+  const [addCustomerDismissed, setAddCustomerDismissed] = useState("");
+  const typedCustomerKey = `${customerName.trim()}|${customerCompany.trim()}`.toLowerCase();
+  const typedCustomerIsNew = (() => {
+    if (customerId) return false;
+    const who = customerName.trim().toLowerCase();
+    const co = customerCompany.trim().toLowerCase();
+    if (!who && !co) return false;
+    return !customers.some((c) => {
+      const names = [c.name, c.contactName, c.company, ...(c.contacts ?? []).map((ct) => ct.name)]
+        .filter(Boolean)
+        .map((v) => (v as string).trim().toLowerCase());
+      return (co && names.includes(co)) || (!co && names.includes(who));
+    });
+  })();
+
+  async function addTypedCustomer() {
+    setAddCustomerBusy(true);
+    setAddCustomerError(null);
+    try {
+      const company = customerCompany.trim();
+      const person = customerName.trim();
+      // Same shape the customer picker reads back (see selectCustomer):
+      // name is the company (or the person), contactName the person there.
+      const res = await fetch("/api/admin/customers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: company || person,
+          contactName: company && person ? person : undefined,
+          email: customerEmail.trim() || undefined,
+          defaultDepositPercent: depositPercent < 100 ? depositPercent : undefined,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.customer) {
+        setAddCustomerError(data?.error ?? "Couldn't add the customer.");
+        return;
+      }
+      const c = data.customer as Customer;
+      setCustomers((prev) => [c, ...prev]);
+      setCustomerId(c.id);
+      // Link a record that's already saved right away.
+      if (activeRecord) setTimeout(() => saveQuoteRef.current(), 0);
+    } catch {
+      setAddCustomerError("Couldn't reach the server.");
+    } finally {
+      setAddCustomerBusy(false);
+    }
+  }
+
   function startNewQuote() {
     setActiveRecord(null);
     setCustomerId("");
@@ -2956,6 +3011,29 @@ export default function AdminQuoteBuilder({
             </label>
           )}
         </div>
+        {typedCustomerIsNew && addCustomerDismissed !== typedCustomerKey && (
+          <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-green-700/30 bg-green-50 px-3 py-2 text-sm">
+            <span className="text-admin-ink">
+              &lsquo;{customerCompany.trim() || customerName.trim()}&rsquo; isn&rsquo;t a saved customer.
+            </span>
+            <button
+              type="button"
+              onClick={addTypedCustomer}
+              disabled={addCustomerBusy}
+              className="px-3 py-1 rounded-lg font-semibold text-green-800 border border-green-700/40 hover:bg-green-100 disabled:opacity-50"
+            >
+              {addCustomerBusy ? "Adding…" : "+ Add as new customer"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setAddCustomerDismissed(typedCustomerKey)}
+              className="px-2 py-1 text-admin-ink/70 underline"
+            >
+              Not now
+            </button>
+            {addCustomerError && <span role="alert" className="text-red-700">{addCustomerError}</span>}
+          </div>
+        )}
         <label className="block text-xs text-admin-ink/80 mt-3">
           Customer notes (optional, printed on the customer quote &amp; invoice)
           <textarea

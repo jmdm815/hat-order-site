@@ -259,7 +259,20 @@ const primaryBtn =
   "text-sm font-semibold px-4 py-2 rounded-xl bg-green-600 text-white hover:bg-green-700 disabled:opacity-40 disabled:cursor-not-allowed";
 const ghostBtn = "text-sm px-3 py-2 rounded-xl border border-admin-ink/20 text-admin-ink hover:bg-admin-ink/5 disabled:opacity-40";
 
-export default function QuoteFlow({ quoteId, startAdding = false }: { quoteId?: string; startAdding?: boolean }) {
+export default function QuoteFlow({
+  quoteId,
+  startAdding = false,
+  createAs = "quote",
+  initialCustomerId,
+}: {
+  quoteId?: string;
+  startAdding?: boolean;
+  // A brand-new record starts as a quote (default) or an invoice; the
+  // "+ New invoice" buttons pass "invoice" (see app/admin/quote-flow/new).
+  createAs?: "quote" | "invoice";
+  // Pre-picks this saved customer (the customer page's "+ New quote/invoice").
+  initialCustomerId?: string;
+}) {
   const router = useRouter();
   const [record, setRecord] = useState<QuoteRecord | null>(null);
   const [loading, setLoading] = useState(Boolean(quoteId));
@@ -422,10 +435,10 @@ export default function QuoteFlow({ quoteId, startAdding = false }: { quoteId?: 
       const res = await fetch("/api/admin/quotes", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...fields, lines: [], setupChargeIds: [] }),
+        body: JSON.stringify({ ...fields, lines: [], setupChargeIds: [], ...(createAs === "invoice" ? { kind: "invoice" } : {}) }),
       });
       const data = await res.json().catch(() => null);
-      if (!res.ok || !data?.record) return data?.error ?? "Couldn't create the quote.";
+      if (!res.ok || !data?.record) return data?.error ?? (createAs === "invoice" ? "Couldn't create the invoice." : "Couldn't create the quote.");
       router.replace(`/admin/quote-flow/${(data.record as QuoteRecord).id}?add=1`);
       return null;
     } catch {
@@ -494,9 +507,12 @@ export default function QuoteFlow({ quoteId, startAdding = false }: { quoteId?: 
   const isInvoice = record?.status === "invoice";
 
   return (
-    <AdminShell active={isInvoice ? "invoices" : "quotes"}>
-      <Link href="/admin?tab=quotes" className="inline-block mb-3 text-sm text-admin-ink/60 hover:text-admin-ink">
-        ← All quotes
+    <AdminShell active={isInvoice || (!record && createAs === "invoice") ? "invoices" : "quotes"}>
+      <Link
+        href={isInvoice || (!record && createAs === "invoice") ? "/admin?tab=invoices" : "/admin?tab=quotes"}
+        className="inline-block mb-3 text-sm text-admin-ink/60 hover:text-admin-ink"
+      >
+        {isInvoice || (!record && createAs === "invoice") ? "← All invoices" : "← All quotes"}
       </Link>
 
       {loading && <p className="text-sm text-admin-ink/70">Loading…</p>}
@@ -504,11 +520,13 @@ export default function QuoteFlow({ quoteId, startAdding = false }: { quoteId?: 
 
       {!quoteId && !record && (
         <div>
-          <h1 className="text-2xl sm:text-[28px] font-bold text-admin-ink leading-tight">New quote</h1>
-          <p className="mt-1 text-sm text-admin-ink/70">Start with the customer and tax. The quote gets its number as soon as you save, then you add items.</p>
+          <h1 className="text-2xl sm:text-[28px] font-bold text-admin-ink leading-tight">{createAs === "invoice" ? "New invoice" : "New quote"}</h1>
+          <p className="mt-1 text-sm text-admin-ink/70">
+            Start with the customer and tax. The {createAs === "invoice" ? "invoice" : "quote"} gets its number as soon as you save, then you add items.
+          </p>
           {!detailsOpen && (
             <button className={`${primaryBtn} mt-4`} onClick={() => setDetailsOpen(true)}>
-              Start the quote
+              {createAs === "invoice" ? "Start the invoice" : "Start the quote"}
             </button>
           )}
         </div>
@@ -711,7 +729,12 @@ export default function QuoteFlow({ quoteId, startAdding = false }: { quoteId?: 
 
       {detailsOpen && (
         <DetailsModal
+          // Re-mounts once the customer list arrives so a customer passed in
+          // from their page (initialCustomerId) starts picked.
+          key={!record && initialCustomerId && customers.some((c) => c.id === initialCustomerId) ? "with-customer" : "plain"}
           record={record}
+          createAs={createAs}
+          initialCustomerId={initialCustomerId}
           customers={customers}
           taxRates={taxRates}
           paymentTerms={paymentTerms}
@@ -738,6 +761,8 @@ function taxLabel(rates: TaxRateOption[], ratePercent: number): string {
 // ---------------------------------------------------------------------------
 function DetailsModal({
   record,
+  createAs = "quote",
+  initialCustomerId,
   customers,
   taxRates,
   paymentTerms,
@@ -747,6 +772,8 @@ function DetailsModal({
   onSave,
 }: {
   record: QuoteRecord | null;
+  createAs?: "quote" | "invoice";
+  initialCustomerId?: string;
   customers: Customer[];
   taxRates: TaxRateOption[];
   paymentTerms: PaymentTermOption[];
@@ -756,15 +783,26 @@ function DetailsModal({
   onSave: (d: Details) => Promise<string | null>;
 }) {
   const input = record?.input;
+  // A customer passed in from their page (initialCustomerId) starts picked.
+  const startCustomer = !input && initialCustomerId ? customers.find((c) => c.id === initialCustomerId) : undefined;
   const [customer, setCustomer] = useState<Details["customer"]>(
-    input?.customerName ? { id: input.customerId, name: input.customerName, company: input.customerCompany ?? "", email: input.customerEmail ?? "" } : null
+    input?.customerName
+      ? { id: input.customerId, name: input.customerName, company: input.customerCompany ?? "", email: input.customerEmail ?? "" }
+      : startCustomer
+        ? {
+            id: startCustomer.id,
+            name: startCustomer.contactName || startCustomer.name,
+            company: startCustomer.contactName ? startCustomer.name : startCustomer.company ?? "",
+            email: startCustomer.email ?? "",
+          }
+        : null
   );
   const [query, setQuery] = useState("");
   const [quoteDate, setQuoteDate] = useState(input?.quoteDate?.slice(0, 10) || todayIso());
   const [dueDate, setDueDate] = useState(input?.dueDate?.slice(0, 10) ?? "");
-  const [depositPercent, setDepositPercent] = useState(input?.depositPercent ?? 100);
+  const [depositPercent, setDepositPercent] = useState(input?.depositPercent ?? startCustomer?.defaultDepositPercent ?? 100);
   const [taxRatePercent, setTaxRatePercent] = useState<number | null>(input ? input.taxRatePercent ?? 0 : null);
-  const isInvoice = record?.status === "invoice";
+  const isInvoice = record ? record.status === "invoice" : createAs === "invoice";
   const [paymentLink, setPaymentLink] = useState(() => hasPaymentLink(isInvoice, input));
   const [err, setErr] = useState<string | null>(null);
   const [adding, setAdding] = useState<{ name: string; contactName: string; email: string; phone: string } | null>(null);
@@ -835,10 +873,10 @@ function DetailsModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-admin-ink/50 p-4 overflow-y-auto" role="dialog" aria-modal="true" aria-label={adding ? "New customer" : record ? "Quote details" : "New quote"}>
+    <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-admin-ink/50 p-4 overflow-y-auto" role="dialog" aria-modal="true" aria-label={adding ? "New customer" : record ? (isInvoice ? "Invoice details" : "Quote details") : isInvoice ? "New invoice" : "New quote"}>
       <div className="w-full max-w-xl rounded-2xl bg-admin-card p-5 sm:p-6 shadow-xl">
         <div className="flex items-start justify-between gap-4 mb-4">
-          <h2 className="text-xl font-bold text-admin-ink">{adding ? "New customer" : record ? "Quote details" : "New quote"}</h2>
+          <h2 className="text-xl font-bold text-admin-ink">{adding ? "New customer" : record ? (isInvoice ? "Invoice details" : "Quote details") : isInvoice ? "New invoice" : "New quote"}</h2>
           <button aria-label="Close" onClick={adding ? () => setAdding(null) : onClose} className="h-9 w-9 rounded-full border border-admin-ink/20 text-admin-ink hover:bg-admin-ink/5">
             ×
           </button>
@@ -929,7 +967,7 @@ function DetailsModal({
               )}
             </div>
             <div>
-              <label className={labelCls} htmlFor="qf-qdate">Quote date</label>
+              <label className={labelCls} htmlFor="qf-qdate">{isInvoice ? "Invoice date" : "Quote date"}</label>
               <input id="qf-qdate" type="date" className={fieldCls} value={quoteDate} onChange={(e) => setQuoteDate(e.target.value)} />
             </div>
             <div>
