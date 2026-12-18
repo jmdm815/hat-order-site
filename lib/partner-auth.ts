@@ -5,7 +5,9 @@ import { headers } from "next/headers";
 // its own server with `Authorization: Bearer <key>`, where the key is one of
 // the comma-separated values in PARTNER_API_KEYS. These routes are
 // read-only pricing/catalog/mockup helpers — they never expose admin data,
-// customers, quotes, catalog list prices or the markup table itself.
+// other customers, prices of saved quotes, catalog list prices or the markup
+// table itself. /api/partner/orders returns only the partner's own orders
+// (garments, sizes, print locations; see lib/partner-orders.ts).
 function safeEqual(a: string, b: string): boolean {
   const ha = createHash("sha256").update(a).digest();
   const hb = createHash("sha256").update(b).digest();
