@@ -569,3 +569,49 @@ export async function sendSanmarHealthAlert(problems: string[]): Promise<void> {
   });
   if (error) console.error("sendSanmarHealthAlert: Resend returned an error", error);
 }
+
+// ---------------------------------------------------------------------------
+// Partner site password reset (app/api/partner/password-reset-email). Goes
+// only to the partner's own address, checked in lib/partner-reset.ts, and
+// only when someone presses "Forgot password?" on the partner site.
+export async function sendPartnerPasswordResetEmail(msg: { to: string; resetUrl: string; minutes: number }): Promise<void> {
+  if (!isReceiptEmailConfigured()) throw new Error("Email isn't configured yet (RESEND_API_KEY is not set).");
+  const subject = "Reset your quote site password / Restablece tu contraseña";
+  const text = [
+    "Someone asked to reset the password for your quotes and mockups site.",
+    `Open this link to choose a new password. It works once, for ${msg.minutes} minutes:`,
+    "",
+    msg.resetUrl,
+    "",
+    "If you didn't ask for this, ignore this email. Your password stays the same.",
+    "",
+    "---",
+    "",
+    "Alguien pidió restablecer la contraseña de tu sitio de cotizaciones y mockups.",
+    `Abre este enlace para elegir una nueva contraseña. Funciona una sola vez, durante ${msg.minutes} minutos:`,
+    "",
+    msg.resetUrl,
+    "",
+    "Si no lo pediste, ignora este correo. Tu contraseña no cambia.",
+  ].join("\n");
+  const button = `<p style="margin: 16px 0;"><a href="${msg.resetUrl}" style="display: inline-block; background: #1a2332; color: #ffffff; text-decoration: none; padding: 10px 18px; border-radius: 8px; font-weight: bold;">`;
+  const html = `<div style="font-family: Helvetica, Arial, sans-serif; color: #1a2332; max-width: 520px;">
+    <h2 style="margin: 0 0 8px;">Reset your password</h2>
+    <p style="margin: 0;">Someone asked to reset the password for your quotes and mockups site. This link works once, for ${msg.minutes} minutes.</p>
+    ${button}Choose a new password</a></p>
+    <p style="color: #666; font-size: 13px;">If you didn't ask for this, ignore this email. Your password stays the same.</p>
+    <hr style="border: none; border-top: 1px solid #ddd; margin: 20px 0;" />
+    <h2 style="margin: 0 0 8px;">Restablece tu contraseña</h2>
+    <p style="margin: 0;">Alguien pidió restablecer la contraseña de tu sitio de cotizaciones y mockups. Este enlace funciona una sola vez, durante ${msg.minutes} minutos.</p>
+    ${button}Elegir nueva contraseña</a></p>
+    <p style="color: #666; font-size: 13px;">Si no lo pediste, ignora este correo. Tu contraseña no cambia.</p></div>`;
+  const resend = getResendClient();
+  const { error } = await resend.emails.send({
+    from: process.env.EMAIL_FROM ?? "JM Digital Media <onboarding@resend.dev>",
+    to: msg.to,
+    subject,
+    html,
+    text,
+  });
+  if (error) throw new Error(`Resend error: ${error.message}`);
+}
