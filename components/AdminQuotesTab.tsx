@@ -41,19 +41,20 @@ export default function AdminQuotesTab({ kind }: Props) {
           >
             {showDeleted ? "← Back to list" : "Recently deleted"}
           </button>
-          {!showDeleted && kind === "quote" && (
+          {!showDeleted && kind !== "potential" && (
             <Link
-              href="/admin/quote-flow/new"
-              className="text-sm px-3 py-1.5 rounded-xl border border-admin-accent text-admin-accent hover:bg-admin-accent/5 shrink-0"
-              title="Step-by-step quote flow: customer and tax first, then line items one at a time"
+              href={kind === "invoice" ? "/admin/quotes/new?kind=invoice" : "/admin/quotes/new"}
+              className="text-sm px-3 py-1.5 rounded-xl border border-admin-ink/20 text-admin-ink/88 hover:bg-admin-ink/5 shrink-0"
+              title="The original one-page builder"
             >
-              + New quote (new flow)
+              Classic builder
             </Link>
           )}
           {!showDeleted && kind !== "potential" && (
             <Link
-              href={kind === "invoice" ? "/admin/quotes/new?kind=invoice" : "/admin/quotes/new"}
+              href={kind === "invoice" ? "/admin/quote-flow/new?kind=invoice" : "/admin/quote-flow/new"}
               className="text-sm px-3 py-1.5 rounded-xl bg-admin-accent text-admin-accent-ink hover:bg-admin-accent/90 shrink-0"
+              title="Step-by-step: customer and tax first, then line items one at a time"
             >
               {kind === "invoice" ? "+ New invoice" : "+ New quote"}
             </Link>

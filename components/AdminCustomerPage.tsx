@@ -398,13 +398,13 @@ export default function AdminCustomerPage({ customerId }: { customerId: string }
         </div>
         <div className="flex flex-wrap gap-2">
           <Link
-            href={`/admin/quotes/new?customerId=${c.id}`}
+            href={`/admin/quote-flow/new?customerId=${c.id}`}
             className="px-4 py-2 rounded-xl text-sm font-semibold bg-admin-accent text-admin-accent-ink"
           >
             + New quote
           </Link>
           <Link
-            href={`/admin/quotes/new?kind=invoice&customerId=${c.id}`}
+            href={`/admin/quote-flow/new?kind=invoice&customerId=${c.id}`}
             className="px-4 py-2 rounded-xl text-sm font-semibold border border-admin-accent text-admin-accent"
           >
             + New invoice
